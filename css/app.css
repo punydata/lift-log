@@ -193,7 +193,7 @@ html[data-env="dev"] .topbar h1::after, html[data-env="dev"] .home-head h1::afte
 .card-title { font-weight: 600; margin-bottom: 8px; }
 .pill { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-text); vertical-align: middle; }
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: none; }
-.dot.d1 { background: var(--accent); } .dot.d2 { background: var(--accent2); }
+.dot.d1 { background: var(--accent); } .dot.d2 { background: var(--accent2); } .dot.d3 { background: var(--accent3); }
 .list-item .dot { margin-right: 2px; }
 .entry-head h2 .dot { width: 9px; height: 9px; vertical-align: 2px; }
 
@@ -238,7 +238,7 @@ main.home { padding: 12px 12px 0; }
 .yt { display: block; width: 11px; height: 11px; border-radius: 2.5px; background: var(--card2); border: 0; padding: 0; }
 .yt.out { background: transparent; }
 .yt.future { background: var(--card2); opacity: 0.4; }
-.yt.f1 { background: var(--accent); } .yt.f2 { background: var(--accent2); }
+.yt.f1 { background: var(--accent); } .yt.f2 { background: var(--accent2); } .yt.f3 { background: var(--accent3); }
 .yt.today { box-shadow: 0 0 0 1.5px var(--text); }
 .ylegend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 8px; }
 .ylegend span { display: flex; align-items: center; gap: 5px; }
@@ -273,3 +273,7 @@ input.missing { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger)
 .imp-table td:first-child, .imp-table th:first-child { text-align: left; }
 .imp-note { display: block; font-size: 13px; margin-top: 6px; }
 .backdrop { background: rgba(0, 0, 0, 0.5); }
+
+.var-row.novar { align-items: center; }
+.novar-label { padding: 0 4px; font-style: italic; color: var(--muted); }
+.slot-hint { display: block; font-size: 12px; font-weight: 400; color: var(--muted); margin-top: 2px; }

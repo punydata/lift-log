@@ -8,7 +8,7 @@ import { buildExportZip, readImportFile, planImport } from './backup.js';
 // ============================================================
 const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.6.0-dev.1';
+const APP_VERSION = 'v0.6.0';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
@@ -225,7 +225,15 @@ function workoutsByDay() {
   }
   return m;
 }
-const dotClass = (w) => (w.type === 'cardio' ? 'd2' : 'd1');
+// Kinds of activity in a workout. More than one (e.g. weights + cardio) shows as "Multiple".
+// New workout types (stretching, …) only need adding here.
+function workoutKinds(w) {
+  const k = new Set(w.entries.map((e) => (isLift(e) ? 'weights' : 'cardio')));
+  if (!k.size) k.add(w.type === 'cardio' ? 'cardio' : 'weights');
+  return k;
+}
+const kindClass = (kinds) => (kinds.size > 1 ? '3' : kinds.has('cardio') ? '2' : '1');
+const dotClass = (w) => 'd' + kindClass(workoutKinds(w));
 function dots(list) {
   if (!list || !list.length) return '<span class="dots"></span>';
   const shown = list.slice(0, 3).map((w) => `<i class="dot ${dotClass(w)}"></i>`).join('');
@@ -275,7 +283,7 @@ function renderCalendar() {
         const d = addDays(col, i);
         if (d.getFullYear() !== year) { tiles += '<span class="yt out"></span>'; continue; }
         const list = byDay.get(dayKey(d));
-        const cls = list ? (list.some((w) => w.type !== 'cardio') ? ' f1' : ' f2') : '';
+        const cls = list ? ' f' + kindClass(new Set(list.flatMap((w) => [...workoutKinds(w)]))) : '';
         const isToday = dayKey(d) === dayKey(today);
         const future = d > today && !isToday;
         tiles += future ? '<span class="yt future"></span>' : `<button class="yt${cls}${isToday ? ' today' : ''}" data-day="${dayKey(d)}" aria-label="${esc(d.toDateString())}"></button>`;
@@ -286,7 +294,7 @@ function renderCalendar() {
       col = addDays(col, 7); ci++;
     }
     body = `<div class="year-scroll" id="year-scroll"><div class="ymonths" style="grid-template-columns:repeat(${ci}, 13px)">${months}</div><div class="ygrid">${cols}</div></div>
-      <div class="ylegend"><span><i class="yt f1"></i>Weights</span><span><i class="yt f2"></i>Cardio only</span></div>`;
+      <div class="ylegend"><span><i class="yt f1"></i>Weights</span><span><i class="yt f2"></i>Cardio</span><span><i class="yt f3"></i>Multiple</span></div>`;
   }
   return `<section class="card cal">
     <div class="cal-head"><button class="ghost cal-arrow" data-act="cal-prev" aria-label="Previous">‹</button>
@@ -308,7 +316,6 @@ function renderHome() {
   const scrollYear = META.calView === 'year';
   app.innerHTML = `
     <div class="home-head"><h1>Lift Log</h1><span>${esc(new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }))}</span></div>
-    ${needsBackup() ? `<button class="backup-nudge" data-nav="#/settings">${esc(backupText())} · <u>Back up now</u></button>` : ''}
     <main class="home">
       ${renderCalendar()}
       ${streakBadge()}
@@ -868,7 +875,7 @@ async function addCardioEntry(a) {
 // ============================================================
 function usage(exId, varId) {
   let n = 0;
-  for (const w of S.wo.values()) for (const e of liftEntries(w)) if (e.exerciseId === exId && (varId === undefined || e.variantId === varId)) n++;
+  for (const w of S.wo.values()) for (const e of liftEntries(w)) if (e.exerciseId === exId && (varId === undefined || (e.variantId || null) === varId)) n++;
   return n;
 }
 function actUsage(actId) {
@@ -919,10 +926,10 @@ async function libraryAdd() {
 }
 
 const fmtWhen = (iso) => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
-function undoCard(targetId, level) {
-  const m = lastMerge(targetId, level);
+function undoCard(kind, id) {
+  const m = lastMergeInto(kind, id);
   if (!m) return '';
-  return `<div class="card undo-card"><div class="small">Merged <b>${esc(m.sourceName)}</b> into this on ${esc(fmtWhen(m.at))}.</div>
+  return `<div class="card undo-card"><div class="small">Merged <b>${esc(m.sourceName)}</b> into <b>${esc(m.targetName)}</b> on ${esc(fmtWhen(m.at))}.</div>
     <button class="block" data-act="undo-merge" data-merge="${esc(m.id)}" style="margin-top:8px">Undo merge</button></div>`;
 }
 
@@ -935,8 +942,11 @@ function renderExerciseEdit(id) {
     <button data-act="var-menu" aria-label="Variant options">⋯</button></div>`;
   const live = ex.variants.filter((v) => !v.hidden);
   const hid = ex.variants.filter((v) => v.hidden);
+  const noVarUses = usage(ex.id, null);
+  const noVarRow = noVarUses && ex.variants.length ? `<div class="var-row novar"><span class="novar-label">No variant <small class="faint">· ${plural(noVarUses, 'workout')}</small></span>
+    <button data-act="novar-menu" aria-label="No-variant options">⋯</button></div>` : '';
   const variantsCard = !SETTINGS.variant ? '' : `<div class="card"><div class="card-title">Variants</div>
-      ${live.map(vrow).join('') || '<div class="faint small" style="margin-bottom:8px">No variants yet.</div>'}
+      ${live.map(vrow).join('') || '<div class="faint small" style="margin-bottom:8px">No variants yet.</div>'}${noVarRow}
       <div class="row"><input id="new-var" class="grow" placeholder="Add variant (e.g. Barbell)" autocomplete="off" autocapitalize="words"><button data-act="var-add">Add</button></div>
       ${hid.length ? `<div class="section-label">Hidden variants</div>${hid.map(vrow).join('')}` : ''}
     </div>`;
@@ -944,9 +954,9 @@ function renderExerciseEdit(id) {
   app.innerHTML = topbar(ex.name, '#/library', 'Library') + `<main>
     <div class="card"><label class="muted small">Exercise name</label><input data-exfield="name" value="${esc(ex.name)}" autocomplete="off" autocapitalize="words" style="margin-top:4px">
       <div class="faint small" style="margin-top:6px">Logged in ${plural(uses, 'workout')}</div></div>
-    ${undoCard(ex.id, 'exercise')}${undoCard(ex.id, 'variant')}
+    ${undoCard('exercise', ex.id)}
     ${variantsCard}
-    ${others ? '<button class="block" data-act="merge-start" style="margin-bottom:8px">Merge into another exercise…</button>' : ''}
+    ${others || ex.variants.length ? '<button class="block" data-act="merge-start" style="margin-bottom:8px">Merge this exercise into…</button>' : ''}
     ${ex.hidden ? '<button class="block" data-act="ex-unhide">Unhide exercise</button>'
       : `<button class="ghost danger block" data-act="ex-remove">${uses ? 'Hide exercise' : 'Delete exercise'}</button>
          ${uses ? '<p class="faint small" style="text-align:center">Hiding removes it from the picker but keeps all its history.</p>' : ''}`}
@@ -969,19 +979,23 @@ async function onExerciseAction(act, el) {
     document.getElementById('new-var').focus();
   } else if (act === 'var-menu') {
     const used = usage(ex.id, v.id);
-    const otherVars = ex.variants.filter((x) => x.id !== v.id);
     const choice = await choiceSheet(v.name, used ? `Used in ${plural(used, 'workout')}.` : 'Not used in any workout yet.', [
       v.hidden ? { label: 'Unhide variant', value: 'unhide', kind: 'primary' } : used ? { label: 'Hide variant', value: 'hide' } : { label: 'Delete variant', value: 'delete', kind: 'danger' },
-      ...(otherVars.length ? [{ label: 'Merge into another variant…', value: 'merge' }] : []),
+      ...(used ? [{ label: 'Merge into…', value: 'merge' }] : []),
       { label: 'Cancel', value: null }]);
     if (choice === 'hide') v.hidden = true;
     else if (choice === 'unhide') v.hidden = false;
     else if (choice === 'delete') ex.variants = ex.variants.filter((x) => x !== v);
-    else if (choice === 'merge') return openMergeTarget('variant', v, ex);
+    else if (choice === 'merge') return openMerge({ level: 'variant', ex, variant: v });
     else return;
     await saveExercise(ex); renderExerciseEdit(ex.id);
+  } else if (act === 'novar-menu') {
+    const n = usage(ex.id, null);
+    const c = await choiceSheet('No variant', `Sets of ${esc(ex.name)} logged without a variant (${plural(n, 'workout')}). Move them into a variant if they belong there.`,
+      [{ label: 'Merge into…', value: 'merge', kind: 'primary' }, { label: 'Cancel', value: null }]);
+    if (c) return openMerge({ level: 'novariant', ex });
   } else if (act === 'merge-start') {
-    return openMergeTarget('exercise', ex);
+    return openMerge({ level: 'exercise', ex });
   } else if (act === 'undo-merge') {
     return askUndo(el.dataset.merge);
   } else if (act === 'ex-remove') {
@@ -1026,7 +1040,7 @@ function renderActivityEdit(id) {
   app.innerHTML = topbar(a.name, '#/library', 'Library') + `<main>
     <div class="card"><label class="muted small">Cardio activity name</label><input data-actfield="name" value="${esc(a.name)}" autocomplete="off" autocapitalize="words" style="margin-top:4px">
       <div class="faint small" style="margin-top:6px">Logged ${plural(uses, 'time')}</div></div>
-    ${undoCard(a.id, 'activity')}
+    ${undoCard('activity', a.id)}
     ${others ? '<button class="block" data-act="merge-start" style="margin-bottom:8px">Merge into another activity…</button>' : ''}
     ${a.hidden ? '<button class="block" data-act="act-unhide">Unhide activity</button>'
       : `<button class="ghost danger block" data-act="act-remove">${uses ? 'Hide activity' : 'Delete activity'}</button>`}
@@ -1034,7 +1048,7 @@ function renderActivityEdit(id) {
 }
 async function onActivityAction(act, el) {
   const a = S.act.get(curActId);
-  if (act === 'merge-start') return openMergeTarget('activity', a);
+  if (act === 'merge-start') return openMerge({ level: 'activity', act: a });
   if (act === 'undo-merge') return askUndo(el.dataset.merge);
   if (act === 'act-remove') {
     if (actUsage(a.id)) { a.hidden = true; await saveActivity(a); go('#/library'); }
@@ -1053,47 +1067,83 @@ async function onActivityChange(el) {
 
 // ============================================================
 // Merge (and undo)
+// What can be merged ("source"): a whole exercise, one variant, the sets an exercise has with
+// no variant, or a cardio activity. Exercise history can land in any exercise's "no variant"
+// history or in one of its variants; a whole exercise can also keep its own variants.
 // ============================================================
-const LEVEL_WORD = { exercise: 'exercise', variant: 'variant', activity: 'activity' };
-function mergeCandidates(level, source, ex) {
-  if (level === 'variant') return ex.variants.filter((v) => v.id !== source.id);
-  if (level === 'activity') return [...S.act.values()].filter((x) => x.id !== source.id);
-  return [...S.ex.values()].filter((x) => x.id !== source.id);
+const KEEP = '__keep__', NOVAR = '__none__';
+const srcLabel = (src) => (src.level === 'activity' ? src.act.name : src.level === 'exercise' ? src.ex.name
+  : src.level === 'variant' ? `${src.ex.name} · ${src.variant.name}` : `${src.ex.name} (no variant)`);
+function slotLabel(ex, slot) {
+  if (slot === KEEP) return ex.name;
+  const v = slot && slot !== NOVAR ? ex.variants.find((x) => x.id === slot) : null;
+  return v ? `${ex.name} · ${v.name}` : `${ex.name} (no variant)`;
 }
-function openMergeTarget(level, source, ex) {
-  const list = (q) => mergeCandidates(level, source, ex).filter((x) => !q || x.name.toLowerCase().includes(q.toLowerCase())).sort(byName)
-    .map((x) => `<button data-target="${esc(x.id)}">${esc(x.name)}${x.hidden ? ' <span class="faint">(hidden)</span>' : ''}</button>`).join('') || '<p class="faint small">No matches.</p>';
-  const sheet = openSheet(`<h3>Merge “${esc(source.name)}” into…</h3>
-    <p class="muted small" style="margin:-6px 0 10px">Pick the ${LEVEL_WORD[level]} to keep. “${esc(source.name)}” and its history move into it.</p>
+function srcMatches(src, e) {
+  if (src.level === 'activity') return !isLift(e) && e.activityId === src.act.id;
+  if (!isLift(e) || e.exerciseId !== src.ex.id) return false;
+  if (src.level === 'exercise') return true;
+  if (src.level === 'variant') return e.variantId === src.variant.id;
+  return !e.variantId;
+}
+function mergeImpact(src) {
+  const workouts = new Set(); let sets = 0, entries = 0;
+  for (const w of S.wo.values()) for (const e of w.entries) if (srcMatches(src, e)) { workouts.add(w.id); entries++; if (isLift(e)) sets += e.sets.length; }
+  return { workouts: workouts.size, sets, entries };
+}
+
+function openMerge(src) {
+  const isAct = src.level === 'activity';
+  const self = isAct ? src.act : src.ex;
+  const candidates = () => (isAct ? [...S.act.values()].filter((x) => x.id !== self.id)
+    : [...S.ex.values()].filter((x) => src.level !== 'exercise' || x.id !== self.id));
+  const list = (q) => candidates().filter((x) => !q || x.name.toLowerCase().includes(q.toLowerCase()))
+    .sort((a, b) => (a.id === self.id ? -1 : b.id === self.id ? 1 : byName(a, b)))
+    .map((x) => `<button data-target="${esc(x.id)}">${esc(x.name)}${x.id === self.id ? ' <span class="faint">(this exercise)</span>' : ''}${x.hidden ? ' <span class="faint">(hidden)</span>' : ''}</button>`).join('') || '<p class="faint small">No matches.</p>';
+  openSheet(`<h3>Merge “${esc(srcLabel(src))}” into…</h3>
+    <p class="muted small" style="margin:-6px 0 10px">Pick the ${isAct ? 'activity' : 'exercise'} to keep. Its history moves there.</p>
     <input id="merge-q" placeholder="Search" autocomplete="off"><div class="pick-list" id="merge-list">${list('')}</div>`,
   (e) => {
     const b = e.target.closest('[data-target]'); if (!b) return;
-    const target = mergeCandidates(level, source, ex).find((x) => x.id === b.dataset.target);
-    openMergeConfirm(level, source, target, ex);
+    const tgt = (isAct ? S.act : S.ex).get(b.dataset.target);
+    if (isAct) return openMergeConfirm(src, tgt, null);
+    openSlotStep(src, tgt);
   }, (e, sh) => { if (e.target.id === 'merge-q') sh.querySelector('#merge-list').innerHTML = list(e.target.value.trim()); });
-  return sheet;
 }
-function mergeImpact(level, source, ex) {
-  const workouts = new Set(); let sets = 0, entries = 0;
-  for (const w of S.wo.values()) for (const e of w.entries) {
-    const hit = level === 'activity' ? (!isLift(e) && e.activityId === source.id)
-      : level === 'variant' ? (isLift(e) && e.exerciseId === ex.id && e.variantId === source.id)
-        : (isLift(e) && e.exerciseId === source.id);
-    if (hit) { workouts.add(w.id); entries++; if (isLift(e)) sets += e.sets.length; }
-  }
-  return { workouts: workouts.size, sets, entries };
+function openSlotStep(src, tgt) {
+  const slots = [];
+  const srcVars = src.level === 'exercise' ? src.ex.variants.filter((v) => usage(src.ex.id, v.id)) : [];
+  if (src.level === 'exercise' && srcVars.length) slots.push({ id: KEEP, label: `Keep its variants`, hint: `${srcVars.map((v) => v.name).join(', ')} — same names are combined` });
+  slots.push({ id: NOVAR, label: `${tgt.name} — no variant` });
+  for (const v of tgt.variants) slots.push({ id: v.id, label: `${tgt.name} · ${v.name}${v.hidden ? ' (hidden)' : ''}` });
+  const own = (sl) => tgt.id === src.ex.id && ((src.level === 'variant' && sl.id === src.variant.id) || (src.level === 'novariant' && sl.id === NOVAR));
+  const options = slots.filter((sl) => !own(sl));
+  if (!SETTINGS.variant) return openMergeConfirm(src, tgt, src.level === 'exercise' ? KEEP : NOVAR);
+  if (options.length === 1) return openMergeConfirm(src, tgt, options[0].id);
+  openSheet(`<h3>Where should “${esc(srcLabel(src))}” go?</h3>
+    <p class="muted small" style="margin:-6px 0 10px">Pick a variant of ${esc(tgt.name)} if the sets belong there, so their history stays together.</p>
+    <div class="pick-list">${options.map((sl) => `<button data-slot="${esc(sl.id)}">${esc(sl.label)}${sl.hint ? `<span class="slot-hint">${esc(sl.hint)}</span>` : ''}</button>`).join('')}</div>
+    <div class="actions"><button data-a="cancel">Cancel</button></div>`,
+  (e) => {
+    if (e.target.closest('[data-a="cancel"]')) { closeSheet(); return; }
+    const b = e.target.closest('[data-slot]'); if (b) openMergeConfirm(src, tgt, b.dataset.slot);
+  });
 }
-function openMergeConfirm(level, source, target, ex) {
-  const imp = mergeImpact(level, source, ex);
-  const what = level === 'activity' ? `${plural(imp.entries, 'cardio entry').replace('entrys', 'entries')} in ${plural(imp.workouts, 'workout')}` : `${plural(imp.workouts, 'workout')} and ${plural(imp.sets, 'set')}`;
-  const chartLine = level === 'activity' ? '' : '<li>Their charts, PRs and last-3 history will combine.</li>';
+function openMergeConfirm(src, tgt, slot) {
+  const isAct = src.level === 'activity';
+  const imp = mergeImpact(src);
+  const from = srcLabel(src), to = isAct ? tgt.name : slotLabel(tgt, slot);
+  const what = isAct ? `${plural(imp.entries, 'cardio entry').replace('entrys', 'entries')} in ${plural(imp.workouts, 'workout')}` : `${plural(imp.workouts, 'workout')} and ${plural(imp.sets, 'set')}`;
+  const removed = isAct || src.level === 'exercise' ? `<li>“${esc(isAct ? src.act.name : src.ex.name)}” is removed from your library.</li>`
+    : src.level === 'variant' ? `<li>The “${esc(src.variant.name)}” variant is removed from ${esc(src.ex.name)}.</li>` : '';
+  const keepLine = slot === KEEP ? `<li>Its variants come along; any with the same name as one of ${esc(tgt.name)}'s are combined.</li>` : '';
   let n = 5;
-  const sheet = openSheet(`<h3 class="danger-title">⚠️ Merge “${esc(source.name)}” into “${esc(target.name)}”?</h3>
+  const sheet = openSheet(`<h3 class="danger-title">⚠️ Merge “${esc(from)}” into “${esc(to)}”?</h3>
     <ul class="warn-list">
-      <li><b>${esc(what)}</b> move from “${esc(source.name)}” to “${esc(target.name)}”.</li>
-      ${chartLine}
-      <li>“${esc(source.name)}” is removed from your ${level === 'variant' ? 'variants' : 'library'}.</li>
-      <li>Double-check these really are the same ${LEVEL_WORD[level]}. You can undo the most recent merge from “${esc(target.name)}”, but don't count on it as a safety net.</li>
+      <li><b>${esc(what)}</b> move from “${esc(from)}” to “${esc(to)}”.</li>
+      ${isAct ? '' : '<li>Their charts, PRs and last-3 history will combine.</li>'}
+      ${keepLine}${removed}
+      <li>Double-check these really are the same. You can undo the most recent merge from “${esc(tgt.name)}”, but don't count on it as a safety net.</li>
     </ul>
     <button class="block" data-a="backup">Export a backup first</button>
     <div class="actions"><button data-a="cancel">Cancel</button><button class="danger-fill" data-a="go" disabled>Merge (${n})</button></div>`,
@@ -1103,8 +1153,8 @@ function openMergeConfirm(level, source, target, ex) {
     if (a.dataset.a === 'backup') { await exportBackup(); a.textContent = 'Backup exported ✓'; return; }
     if (a.dataset.a === 'go' && !a.disabled) {
       closeSheet();
-      await doMerge(level, source.id, target.id, ex ? ex.id : null);
-      go(level === 'activity' ? '#/activity/' + target.id : '#/exercise/' + (level === 'variant' ? ex.id : target.id));
+      await doMerge(src, tgt, slot);
+      go(isAct ? '#/activity/' + tgt.id : '#/exercise/' + tgt.id);
     }
   });
   const btn = sheet.querySelector('[data-a="go"]');
@@ -1115,48 +1165,52 @@ function openMergeConfirm(level, source, target, ex) {
   }, 1000);
 }
 
-async function doMerge(level, sourceId, targetId, exId) {
-  const at = nowIso();
-  const m = { id: db.uid(), at, level, sourceId, targetId, exerciseId: exId, moved: [], variantMap: {}, addedVariantIds: [], undoneAt: null };
-  const ops = [];
-  const changedW = new Set();
-  if (level === 'exercise') {
-    const src = S.ex.get(sourceId), tgt = S.ex.get(targetId);
-    m.sourceName = src.name; m.targetName = tgt.name; m.sourceSnapshot = clone(src); m.targetWasHidden = !!tgt.hidden;
-    for (const sv of src.variants) {
-      const match = tgt.variants.find((tv) => nameKey(tv.name) === nameKey(sv.name));
-      if (match) m.variantMap[sv.id] = match.id;
-      else { tgt.variants.push(clone(sv)); m.variantMap[sv.id] = sv.id; m.addedVariantIds.push(sv.id); }
-    }
-    for (const w of S.wo.values()) for (const e of liftEntries(w)) if (e.exerciseId === sourceId) {
-      m.moved.push({ workoutId: w.id, entryId: e.id, fromExerciseId: sourceId, fromVariantId: e.variantId });
-      e.exerciseId = targetId; e.variantId = e.variantId ? m.variantMap[e.variantId] || null : null; changedW.add(w);
-    }
-    tgt.hidden = false; tgt.lastUsed = [tgt.lastUsed, src.lastUsed].filter(Boolean).sort().pop() || null; touch(tgt);
-    S.ex.delete(sourceId);
-    ops.push({ store: 'exercises', put: tgt }, { store: 'exercises', del: sourceId });
-    if (META.progressKey && META.progressKey.startsWith(sourceId + '|')) META.progressKey = null;
-  } else if (level === 'variant') {
-    const ex = S.ex.get(exId);
-    const src = ex.variants.find((v) => v.id === sourceId), tgt = ex.variants.find((v) => v.id === targetId);
-    m.sourceName = src.name; m.targetName = tgt.name; m.sourceSnapshot = clone(src); m.targetWasHidden = !!tgt.hidden;
-    for (const w of S.wo.values()) for (const e of liftEntries(w)) if (e.exerciseId === exId && e.variantId === sourceId) {
-      m.moved.push({ workoutId: w.id, entryId: e.id, fromExerciseId: exId, fromVariantId: sourceId });
-      e.variantId = targetId; changedW.add(w);
-    }
-    tgt.hidden = false;
-    ex.variants = ex.variants.filter((v) => v.id !== sourceId); touch(ex);
-    ops.push({ store: 'exercises', put: ex });
-  } else {
-    const src = S.act.get(sourceId), tgt = S.act.get(targetId);
-    m.sourceName = src.name; m.targetName = tgt.name; m.sourceSnapshot = clone(src); m.targetWasHidden = !!tgt.hidden;
-    for (const w of S.wo.values()) for (const e of w.entries) if (!isLift(e) && e.activityId === sourceId) {
-      m.moved.push({ workoutId: w.id, entryId: e.id, fromActivityId: sourceId });
-      e.activityId = targetId; changedW.add(w);
+async function doMerge(src, tgt, slot) {
+  const m = { id: db.uid(), v: 2, at: nowIso(), level: src.level, moved: [], variantMap: {}, addedVariantIds: [], undoneAt: null, sourceName: srcLabel(src) };
+  const ops = [], changedW = new Set();
+  if (src.level === 'activity') {
+    Object.assign(m, { sourceId: src.act.id, targetId: tgt.id, targetName: tgt.name, sourceSnapshot: clone(src.act), targetWasHidden: !!tgt.hidden });
+    for (const w of S.wo.values()) for (const e of w.entries) if (srcMatches(src, e)) {
+      m.moved.push({ workoutId: w.id, entryId: e.id, fromActivityId: src.act.id, toActivityId: tgt.id });
+      e.activityId = tgt.id; changedW.add(w);
     }
     tgt.hidden = false; touch(tgt);
-    S.act.delete(sourceId);
-    ops.push({ store: 'activities', put: tgt }, { store: 'activities', del: sourceId });
+    S.act.delete(src.act.id);
+    ops.push({ store: 'activities', put: tgt }, { store: 'activities', del: src.act.id });
+  } else {
+    const keep = slot === KEEP;
+    const tVarId = keep || slot === NOVAR || !slot ? null : slot;
+    const tv = tVarId ? tgt.variants.find((v) => v.id === tVarId) : null;
+    Object.assign(m, {
+      sourceExerciseId: src.ex.id, sourceVariantId: src.level === 'variant' ? src.variant.id : null,
+      sourceId: src.level === 'variant' ? src.variant.id : src.ex.id, targetId: tgt.id, targetVariantId: tVarId, keepVariants: keep,
+      targetName: slotLabel(tgt, slot), targetWasHidden: !!tgt.hidden, targetVariantWasHidden: tv ? !!tv.hidden : null,
+      sourceSnapshot: src.level === 'exercise' ? clone(src.ex) : src.level === 'variant' ? clone(src.variant) : null,
+      sourceVariantIndex: src.level === 'variant' ? src.ex.variants.indexOf(src.variant) : null
+    });
+    if (keep) {
+      for (const sv of src.ex.variants) {
+        const match = tgt.variants.find((x) => nameKey(x.name) === nameKey(sv.name));
+        if (match) m.variantMap[sv.id] = match.id;
+        else { tgt.variants.push(clone(sv)); m.variantMap[sv.id] = sv.id; m.addedVariantIds.push(sv.id); }
+      }
+    }
+    for (const w of S.wo.values()) for (const e of liftEntries(w)) if (srcMatches(src, e)) {
+      const toVar = keep ? (e.variantId ? m.variantMap[e.variantId] || null : null) : tVarId;
+      m.moved.push({ workoutId: w.id, entryId: e.id, fromExerciseId: e.exerciseId, fromVariantId: e.variantId || null, toExerciseId: tgt.id, toVariantId: toVar });
+      e.exerciseId = tgt.id; e.variantId = toVar; changedW.add(w);
+    }
+    tgt.hidden = false; if (tv) tv.hidden = false;
+    if (src.level === 'exercise') {
+      tgt.lastUsed = [tgt.lastUsed, src.ex.lastUsed].filter(Boolean).sort().pop() || null;
+      S.ex.delete(src.ex.id);
+      ops.push({ store: 'exercises', del: src.ex.id });
+      if (META.progressKey && META.progressKey.startsWith(src.ex.id + '|')) META.progressKey = null;
+    } else if (src.level === 'variant') {
+      src.ex.variants = src.ex.variants.filter((v) => v.id !== src.variant.id);
+      if (src.ex !== tgt) ops.push({ store: 'exercises', put: touch(src.ex) });
+    }
+    ops.push({ store: 'exercises', put: touch(tgt) });
   }
   for (const w of changedW) ops.push({ store: 'workouts', put: touch(w) });
   ops.push({ store: 'merges', put: m });
@@ -1165,16 +1219,19 @@ async function doMerge(level, sourceId, targetId, exId) {
   return m;
 }
 
-// The most recent merge into this item that hasn't been undone (only that one can be undone).
-function lastMerge(targetId, level) {
-  const list = [...S.merges.values()].filter((m) => !m.undoneAt && m.level === level && (level === 'variant' ? m.exerciseId === targetId : m.targetId === targetId));
-  list.sort((a, b) => b.at.localeCompare(a.at));
+// The most recent merge into this exercise/activity that hasn't been undone (only that one can be undone).
+function lastMergeInto(kind, id) {
+  const list = [...S.merges.values()].filter((m) => m.v === 2 && !m.undoneAt && m.targetId === id && (kind === 'activity') === (m.level === 'activity'))
+    .sort((a, b) => b.at.localeCompare(a.at));
   const m = list[0];
   if (!m) return null;
-  if (level === 'exercise' && (S.ex.has(m.sourceId) || !S.ex.has(m.targetId))) return null;
-  if (level === 'activity' && (S.act.has(m.sourceId) || !S.act.has(m.targetId))) return null;
-  if (level === 'variant') { const ex = S.ex.get(m.exerciseId); if (!ex || ex.variants.some((v) => v.id === m.sourceId) || !ex.variants.some((v) => v.id === m.targetId)) return null; }
-  return m;
+  if (m.level === 'activity') return !S.act.has(m.sourceId) && S.act.has(id) ? m : null;
+  if (!S.ex.has(id)) return null;
+  if (m.level === 'exercise') return S.ex.has(m.sourceExerciseId) ? null : m;
+  const srcEx = S.ex.get(m.sourceExerciseId);
+  if (!srcEx) return null;
+  if (m.level === 'variant') return srcEx.variants.some((v) => v.id === m.sourceVariantId) ? null : m;
+  return m; // no-variant history
 }
 async function askUndo(mergeId) {
   const m = S.merges.get(mergeId);
@@ -1182,53 +1239,47 @@ async function askUndo(mergeId) {
   const ok = await confirmSheet(`Undo merging “${m.sourceName}” into “${m.targetName}”?`, 'Undo merge');
   if (!ok) return;
   await undoMerge(m);
-  go(m.level === 'activity' ? '#/activity/' + m.sourceId : '#/exercise/' + (m.level === 'variant' ? m.exerciseId : m.sourceId));
+  go(m.level === 'activity' ? '#/activity/' + m.sourceId : '#/exercise/' + m.sourceExerciseId);
 }
 async function undoMerge(m) {
-  const ops = [];
-  const changedW = new Set();
-  const movedIds = new Set(m.moved.map((x) => x.entryId));
+  const ops = [], changedW = new Set();
   const findEntry = (mv) => { const w = S.wo.get(mv.workoutId); const e = w && w.entries.find((x) => x.id === mv.entryId); return e ? { w, e } : null; };
-  if (m.level === 'exercise') {
-    const src = clone(m.sourceSnapshot), tgt = S.ex.get(m.targetId);
-    // variants that came over from the source go back; if the target has since used one, it keeps its own copy
+  if (m.level === 'activity') {
+    const src = clone(m.sourceSnapshot), tgt = S.act.get(m.targetId);
+    for (const mv of m.moved) { const f = findEntry(mv); if (f && !isLift(f.e) && f.e.activityId === m.targetId) { f.e.activityId = mv.fromActivityId; changedW.add(f.w); } }
+    tgt.hidden = !!m.targetWasHidden; touch(tgt);
+    S.act.set(src.id, src);
+    ops.push({ store: 'activities', put: tgt }, { store: 'activities', put: touch(src) });
+  } else {
+    const tgt = S.ex.get(m.targetId);
+    const movedIds = new Set(m.moved.map((x) => x.entryId));
+    let srcEx;
+    if (m.level === 'exercise') { srcEx = clone(m.sourceSnapshot); S.ex.set(srcEx.id, srcEx); }
+    else srcEx = S.ex.get(m.sourceExerciseId);
+    if (m.level === 'variant') { // back in its original place in the list
+      const at = m.sourceVariantIndex >= 0 ? Math.min(m.sourceVariantIndex, srcEx.variants.length) : srcEx.variants.length;
+      srcEx.variants.splice(at, 0, clone(m.sourceSnapshot));
+    }
+    // variants that came over with "keep its variants" go back; if the target has since used one, it keeps its own copy
     for (const vid of m.addedVariantIds || []) {
       const v = tgt.variants.find((x) => x.id === vid);
       if (!v) continue;
       const users = [];
       for (const w of S.wo.values()) for (const e of liftEntries(w)) if (e.exerciseId === tgt.id && e.variantId === vid && !movedIds.has(e.id)) users.push([w, e]);
       tgt.variants = tgt.variants.filter((x) => x.id !== vid);
-      if (users.length) {
-        const copy = { ...clone(v), id: db.uid() };
-        tgt.variants.push(copy);
-        users.forEach(([w, e]) => { e.variantId = copy.id; changedW.add(w); });
+      if (users.length) { const copy = { ...clone(v), id: db.uid() }; tgt.variants.push(copy); users.forEach(([w, e]) => { e.variantId = copy.id; changedW.add(w); }); }
+    }
+    for (const mv of m.moved) {
+      const f = findEntry(mv);
+      if (f && isLift(f.e) && f.e.exerciseId === mv.toExerciseId && (f.e.variantId || null) === (mv.toVariantId || null)) {
+        f.e.exerciseId = mv.fromExerciseId; f.e.variantId = mv.fromVariantId; changedW.add(f.w);
       }
     }
-    for (const mv of m.moved) {
-      const f = findEntry(mv);
-      if (f && isLift(f.e) && f.e.exerciseId === m.targetId) { f.e.exerciseId = mv.fromExerciseId; f.e.variantId = mv.fromVariantId; changedW.add(f.w); }
-    }
-    tgt.hidden = !!m.targetWasHidden; touch(tgt);
-    S.ex.set(src.id, src);
-    ops.push({ store: 'exercises', put: tgt }, { store: 'exercises', put: touch(src) });
-  } else if (m.level === 'variant') {
-    const ex = S.ex.get(m.exerciseId);
-    ex.variants.push(clone(m.sourceSnapshot));
-    for (const mv of m.moved) {
-      const f = findEntry(mv);
-      if (f && isLift(f.e) && f.e.exerciseId === m.exerciseId && f.e.variantId === m.targetId) { f.e.variantId = mv.fromVariantId; changedW.add(f.w); }
-    }
-    const tv = ex.variants.find((v) => v.id === m.targetId); if (tv) tv.hidden = !!m.targetWasHidden;
-    ops.push({ store: 'exercises', put: touch(ex) });
-  } else {
-    const src = clone(m.sourceSnapshot), tgt = S.act.get(m.targetId);
-    for (const mv of m.moved) {
-      const f = findEntry(mv);
-      if (f && !isLift(f.e) && f.e.activityId === m.targetId) { f.e.activityId = mv.fromActivityId; changedW.add(f.w); }
-    }
-    tgt.hidden = !!m.targetWasHidden; touch(tgt);
-    S.act.set(src.id, src);
-    ops.push({ store: 'activities', put: tgt }, { store: 'activities', put: touch(src) });
+    tgt.hidden = !!m.targetWasHidden;
+    const tv = m.targetVariantId ? tgt.variants.find((v) => v.id === m.targetVariantId) : null;
+    if (tv && m.targetVariantWasHidden !== null) tv.hidden = !!m.targetVariantWasHidden;
+    ops.push({ store: 'exercises', put: touch(tgt) });
+    if (srcEx !== tgt) ops.push({ store: 'exercises', put: touch(srcEx) });
   }
   for (const w of changedW) ops.push({ store: 'workouts', put: touch(w) });
   m.undoneAt = nowIso();
@@ -1413,7 +1464,7 @@ function renderSettings(msg) {
       <div class="row" style="justify-content:space-between;margin-bottom:10px"><span>${plural(S.wo.size, 'workout')} on this phone</span>
         <span class="small ${needsBackup() ? 'warn' : 'muted'}">${esc(backupText())}</span></div>
       <button class="primary block" data-act="export">Export backup</button>
-      <p class="faint small" style="margin:10px 0 0">Saves one .zip file. Choose “Save to Files” to keep a copy. Inside are spreadsheet (CSV) tables linked by ID, which open in Numbers, Excel or Google Sheets. Your data only lives on this phone, so a backup every couple of weeks is a good habit.</p>
+      <p class="faint small" style="margin:10px 0 0">Saves one .zip file. Choose “Save to Files” to keep a copy. Inside are spreadsheet (CSV) tables linked by ID, which open in Numbers, Excel or Google Sheets. Optional: your data is already saved on this phone as you go. A backup is a spare copy you keep yourself, useful if you ever get a new phone or delete the app.</p>
       <button class="block" data-act="import" style="margin-top:12px">Import backup</button>
       <input type="file" id="import-file" accept=".zip,.csv,application/zip,text/csv" hidden>
       <p class="faint small" style="margin:8px 0 0">Reads a Lift Log backup (.zip) or an older CSV export. Nothing on the phone is deleted; you'll see what changes before anything is saved.</p>

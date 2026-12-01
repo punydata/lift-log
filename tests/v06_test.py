@@ -259,6 +259,10 @@ async def main():
         await nav(f'#/exercise/{dbb}'); await pg.wait_for_timeout(150)
         await tap('[data-act="merge-start"]'); await pg.wait_for_timeout(100)
         await pg.locator('.sheet [data-target="ex-bench"]').click(); await pg.wait_for_timeout(100)
+        slot_txt = await pg.locator('.sheet').inner_text()
+        check('merge: asks where history goes (no variant / variants / keep)', 'Where should' in slot_txt and 'no variant' in slot_txt and 'Bench Press · Dumbbell' in slot_txt and 'Keep its variants' in slot_txt, slot_txt)
+        await pg.screenshot(path=f'{SHOTS}/10a-merge-slot.png')
+        await pg.locator('.sheet [data-slot="__keep__"]').click(); await pg.wait_for_timeout(100)
         go_btn = pg.locator('.sheet [data-a="go"]')
         check('merge: confirm locked at first', await go_btn.is_disabled())
         check('merge: warning shows counts', '1 workout and 2 sets' in await pg.locator('.sheet').inner_text(), await pg.locator('.sheet').inner_text())
@@ -284,13 +288,94 @@ async def main():
         check('undo persisted to storage', persisted == snapshot_before)
         # activity merge (Treadmill Walk into Run) via function, then undo
         ids = await L("(() => { const a = [...window.__liftlog.S.act.values()]; return [a.find(x=>x.name==='Treadmill Walk').id, a.find(x=>x.name==='Run').id]; })()")
-        await L(f"window.__liftlog.doMerge('activity', '{ids[0]}', '{ids[1]}', null)")
+        await L(f"window.__liftlog.doMerge({{ level: 'activity', act: window.__liftlog.S.act.get('{ids[0]}') }}, window.__liftlog.S.act.get('{ids[1]}'), null)")
         moved = await L(f"[...window.__liftlog.S.wo.values()].flatMap(w => w.entries).filter(e => e.kind==='cardio').every(e => e.activityId === '{ids[1]}')")
         check('activity merge moves cardio entries', moved)
         m = await L("[...window.__liftlog.S.merges.values()].find(m => m.level==='activity' && !m.undoneAt)")
         await L(f"window.__liftlog.undoMerge(window.__liftlog.S.merges.get('{m['id']}'))")
         back = await L(f"[...window.__liftlog.S.wo.values()].flatMap(w => w.entries).filter(e => e.kind==='cardio').map(e => e.activityId).sort()")
         check('activity undo restores', sorted(back) == sorted([ids[0], ids[1]]), back)
+
+        # ---------- 7b. merge into a variant / from no-variant / variant across exercises ----------
+        SNAP = "JSON.stringify([[...window.__liftlog.S.ex.values()].sort((a,b)=>a.id.localeCompare(b.id)), [...window.__liftlog.S.wo.values()].sort((a,b)=>a.id.localeCompare(b.id))].map(l => l.map(x => { const y = JSON.parse(JSON.stringify(x)); delete y.updatedAt; (y.variants||[]).forEach(v => delete v.updatedAt); return y; })))"
+        async def merge_ui(target_id, slot):
+            await tap('[data-act="merge-start"]') if slot is not None and target_id else None
+        async def run_merge(target_id, slot):
+            await pg.locator(f'.sheet [data-target="{target_id}"]').click(); await pg.wait_for_timeout(100)
+            if slot: await pg.locator(f'.sheet [data-slot="{slot}"]').click(); await pg.wait_for_timeout(100)
+            await pg.wait_for_timeout(5300); await pg.locator('.sheet [data-a="go"]').click(); await pg.wait_for_timeout(300)
+        async def undo_latest():
+            await tap('[data-act="undo-merge"]'); await sheet_btn('Undo merge'); await pg.wait_for_timeout(300)
+        # (a) exercise with no variants → a specific variant of another exercise
+        await L("""(async () => { const L = window.__liftlog; const now = new Date().toISOString();
+          const ex = { id: 'ex-dbp', name: 'DB Press', variants: [], hidden: false, createdAt: now, updatedAt: now, lastUsed: null }; L.S.ex.set(ex.id, ex);
+          const w = { id: 'wdbp', type: 'weights', name: '', date: '2026-11-13T22:00:00.000Z', endedAt: '2026-11-13T23:00:00.000Z', createdAt: now, updatedAt: now,
+            entries: [{ id: 'edbp', kind: 'lift', exerciseId: 'ex-dbp', variantId: null, note: '', sets: [{ id: 'sdbp', weight: 75, reps: 9, types: [], rom: null, rpe: null, drops: [], myo: { target: null, minis: [] }, force: null }] }] };
+          L.S.wo.set(w.id, w);
+          const o = indexedDB.open('liftlog'); await new Promise(r => o.onsuccess = r); const t = o.result.transaction(['workouts','exercises'], 'readwrite');
+          t.objectStore('workouts').put(w); t.objectStore('exercises').put(ex); await new Promise(r => t.oncomplete = r); o.result.close(); })()""")
+        before = await L(SNAP)
+        await nav('#/exercise/ex-dbp'); await tap('[data-act="merge-start"]'); await pg.wait_for_timeout(100)
+        await run_merge('ex-bench', 'v-db')
+        e = await L("window.__liftlog.S.wo.get('wdbp').entries[0]")
+        check('merge exercise → chosen variant (Bench Press · Dumbbell)', e['exerciseId'] == 'ex-bench' and e['variantId'] == 'v-db', e)
+        check('… and it shows in that variant\'s progress', any(p['weight'] == 75 for p in await L("window.__liftlog.progressPoints('ex-bench|v-db','heaviest')")))
+        await undo_latest()
+        check('undo (exercise → variant) restores exactly', await L(SNAP) == before)
+        # (b) "no variant" history of an exercise → one of its variants
+        await L("""(async () => { const L = window.__liftlog; const ex = L.S.ex.get('ex-squat'); const now = new Date().toISOString();
+          ex.variants.push({ id: 'v-hb', name: 'High bar', hidden: false, createdAt: now, updatedAt: now });
+          const o = indexedDB.open('liftlog'); await new Promise(r => o.onsuccess = r); const t = o.result.transaction(['exercises'], 'readwrite');
+          t.objectStore('exercises').put(ex); await new Promise(r => t.oncomplete = r); o.result.close(); })()""")
+        before = await L(SNAP)
+        await nav('#/exercise/ex-squat'); await pg.wait_for_timeout(100)
+        check('"No variant" row shown when an exercise has both', await pg.locator('.var-row.novar').count() == 1)
+        await pg.screenshot(path=f'{SHOTS}/10b-novariant-row.png', full_page=True)
+        await tap('[data-act="novar-menu"]'); await sheet_btn('Merge into'); await pg.wait_for_timeout(100)
+        check('own exercise offered first, labelled', '(this exercise)' in await pg.locator('.sheet').inner_text())
+        await run_merge('ex-squat', None) if False else None
+        await pg.locator('.sheet [data-target="ex-squat"]').click(); await pg.wait_for_timeout(100)
+        conf = await pg.locator('.sheet').inner_text()
+        check('no-variant source with one possible variant goes straight to confirm (→ Squat · High bar)', 'Squat · High bar' in conf and 'Where should' not in conf, conf[:200])
+        await pg.wait_for_timeout(5300); await pg.locator('.sheet [data-a="go"]').click(); await pg.wait_for_timeout(300)
+        sq = await L("[...window.__liftlog.S.wo.values()].flatMap(w => w.entries).filter(e => e.exerciseId === 'ex-squat').map(e => e.variantId)")
+        check('no-variant sets moved into High bar', sq and all(v == 'v-hb' for v in sq), sq)
+        await undo_latest()
+        check('undo (no variant → variant) restores exactly', await L(SNAP) == before)
+        # (c) a variant → a variant of a different exercise
+        await L("""(async () => { const L = window.__liftlog; const now = new Date().toISOString();
+          const ex = { id: 'ex-inc', name: 'Incline Press', variants: [{ id: 'v-inc-db', name: 'DB', hidden: false, createdAt: now, updatedAt: now }], hidden: false, createdAt: now, updatedAt: now, lastUsed: null };
+          L.S.ex.set(ex.id, ex); const o = indexedDB.open('liftlog'); await new Promise(r => o.onsuccess = r); const t = o.result.transaction(['exercises'], 'readwrite');
+          t.objectStore('exercises').put(ex); await new Promise(r => t.oncomplete = r); o.result.close(); })()""")
+        # give Bench · Dumbbell some history
+        await L("""(async () => { const L = window.__liftlog; const now = new Date().toISOString();
+          const w = { id: 'wbdb', type: 'weights', name: '', date: '2026-11-14T22:00:00.000Z', endedAt: '2026-11-14T23:00:00.000Z', createdAt: now, updatedAt: now,
+            entries: [{ id: 'ebdb', kind: 'lift', exerciseId: 'ex-bench', variantId: 'v-db', note: '', sets: [{ id: 'sbdb', weight: 65, reps: 10, types: [], rom: null, rpe: null, drops: [], myo: { target: null, minis: [] }, force: null }] }] };
+          L.S.wo.set(w.id, w); const o = indexedDB.open('liftlog'); await new Promise(r => o.onsuccess = r); const t = o.result.transaction(['workouts'], 'readwrite');
+          t.objectStore('workouts').put(w); await new Promise(r => t.oncomplete = r); o.result.close(); })()""")
+        before = await L(SNAP)
+        await nav('#/exercise/ex-bench'); await pg.wait_for_timeout(100)
+        await pg.locator('[data-var="v-db"] [data-act="var-menu"]').click(); await sheet_btn('Merge into'); await pg.wait_for_timeout(100)
+        await run_merge('ex-inc', 'v-inc-db')
+        st = await L("({ e: window.__liftlog.S.wo.get('wbdb').entries[0], benchVars: window.__liftlog.S.ex.get('ex-bench').variants.map(v => v.id) })")
+        check('variant → other exercise\'s variant moves the sets', st['e']['exerciseId'] == 'ex-inc' and st['e']['variantId'] == 'v-inc-db', st['e'])
+        check('… and removes the source variant', 'v-db' not in st['benchVars'])
+        check('undo card appears on the target exercise', '#/exercise/ex-inc' in pg.url and await pg.locator('[data-act="undo-merge"]').count() == 1)
+        await undo_latest()
+        check('undo (variant → other exercise) restores exactly', await L(SNAP) == before)
+        await pg.reload(); await pg.wait_for_timeout(500)
+        check('all undos persisted', await L(SNAP) == before)
+
+        # ---------- 7c. Multiple colour + legend, no home backup prompt ----------
+        await nav('#/'); await tap('[data-act="cal-view"][data-view="month"]')
+        check('mixed workout (weights + cardio) shows the Multiple dot', await pg.locator('.cal-day.today .dot.d3').count() >= 1)
+        check('home has no backup prompt', await pg.locator('.backup-nudge').count() == 0)
+        await tap('[data-act="cal-view"][data-view="year"]')
+        legend = await pg.locator('.ylegend').inner_text()
+        check('year legend: Weights / Cardio / Multiple', all(x in legend for x in ['Weights', 'Cardio', 'Multiple']) and 'only' not in legend, legend)
+        check('today\'s year tile is Multiple', await pg.locator('.yt.today.f3').count() == 1)
+        await pg.screenshot(path=f'{SHOTS}/03b-year-multiple.png')
+        await tap('[data-act="cal-view"][data-view="month"]')
 
         # ---------- 8. XSS ----------
         await L("""(async () => { const L = window.__liftlog; const now = new Date().toISOString();
