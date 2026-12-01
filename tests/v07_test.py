@@ -7,7 +7,7 @@ os.makedirs(SHOTS, exist_ok=True)
 shutil.rmtree(ROOT, ignore_errors=True); os.makedirs(ROOT)
 # serve v0.6.0 (main) first, at the same path the new code will use (same database)
 subprocess.run(['git', '-C', REPO, 'worktree', 'remove', '--force', '/tmp/v060'], capture_output=True)
-subprocess.run(['git', '-C', REPO, 'worktree', 'add', '-f', '/tmp/v060', 'main'], check=True, capture_output=True)
+subprocess.run(['git', '-C', REPO, 'worktree', 'add', '-f', '--detach', '/tmp/v060', '86c40de'], check=True, capture_output=True)
 def serve_tree(src):
     shutil.rmtree(ROOT + '/lift-log', ignore_errors=True)
     shutil.copytree(src, ROOT + '/lift-log', ignore=shutil.ignore_patterns('.git', 'tests'), copy_function=shutil.copy)
@@ -183,8 +183,11 @@ async def main():
         await pg.screenshot(path=f'{SHOTS}/08-progress-leaf.png', full_page=True)
         pts = await L("window.__liftlog.progressPoints(window.__liftlog.META.progressKey, 'heaviest')")
         check('chart has the Incline/Hammer Strength set only', [(x['weight'], x['reps']) for x in pts] == [(200, 8)], pts)
-        await tap('[data-act="e1rm-info"]')
-        check('Best est. max info shows the formula', 'weight × (1 + reps ÷ 30)' in await pg.locator('.sheet').inner_text()); await sheet_btn('Got it')
+        await tap('[data-act="mode"][data-mode="heaviest"]'); await tap('[data-act="e1rm-info"]')
+        check('info describes Heaviest set when that mode is on', 'Heaviest set' in await pg.locator('.sheet h3').inner_text() and 'ties' in await pg.locator('.sheet').inner_text()); await sheet_btn('Got it')
+        await tap('[data-act="mode"][data-mode="e1rm"]'); await tap('[data-act="e1rm-info"]')
+        check('info describes Best est. max when that mode is on', 'weight × (1 + reps ÷ 30)' in await pg.locator('.sheet').inner_text()); await sheet_btn('Got it')
+        await tap('[data-act="mode"][data-mode="heaviest"]')
 
         # ---------- 6. turning options off hides, keeps data, combines history ----------
         await nav('#/settings'); await pg.locator('[data-setting="machines"]').click()

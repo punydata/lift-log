@@ -8,7 +8,7 @@ import { buildExportZip, readImportFile, planImport } from './backup.js';
 // ============================================================
 const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map(), wi: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.7.0';
+const APP_VERSION = 'v0.7.1';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
@@ -1607,7 +1607,7 @@ function renderProgress() {
     <button class="pick-card" data-act="browse" data-depth="0"><span class="grow"><span class="pick-title">${esc(keyName(key))}</span>
       <span class="pick-sub">Change exercise</span></span><span class="chev">›</span></button>
     ${crumbs.length > 1 ? `<div class="crumbs">${crumbs.join('<span class="crumb-sep">›</span>')}</div>` : ''}
-    <div class="seg-label">Chart workout progress by: <button class="info-btn" data-act="e1rm-info" aria-label="How Best est. max works">ⓘ</button></div>
+    <div class="seg-label">Chart workout progress by: <button class="info-btn" data-act="e1rm-info" aria-label="How ${mode === 'e1rm' ? 'Best est. max' : 'Heaviest set'} works">ⓘ</button></div>
     <div class="seg" role="group" aria-label="Chart workout progress by">
       <button data-act="mode" data-mode="heaviest" class="${mode === 'heaviest' ? 'on' : ''}">Heaviest set</button>
       <button data-act="mode" data-mode="e1rm" class="${mode === 'e1rm' ? 'on' : ''}">Best est. max</button>
@@ -1665,12 +1665,17 @@ function openLiftBrowser(startPath = []) {
   draw();
 }
 
+// The ⓘ explains whichever chart mode is selected.
 function showE1rmInfo() {
-  openSheet(`<h3>Best est. max</h3>
+  const body = META.chartMode === 'e1rm' ? `<h3>Best est. max</h3>
     <p class="sheet-body">Estimates the most you could lift for one rep, using the Epley formula:</p>
     <p class="formula">est. max = weight × (1 + reps ÷ 30)</p>
-    <p class="sheet-body muted">Example: 185 lb × 8 reps → 185 × (1 + 8 ÷ 30) ≈ 234 lb.<br>It's only used to choose which set represents each workout; the chart still shows that set's real weight and reps. Bodyweight and assisted sets (0 lb or less) use the heaviest set instead.</p>
-    <div class="actions"><button class="primary" data-a="ok">Got it</button></div>`, (e) => { if (e.target.closest('[data-a]')) closeSheet(); });
+    <p class="sheet-body muted">Example: 185 lb × 8 reps → 185 × (1 + 8 ÷ 30) ≈ 234 lb.<br>It's only used to choose which set represents each workout; the chart still shows that set's real weight and reps. Bodyweight and assisted sets (0 lb or less) use the heaviest set instead.</p>`
+    : `<h3>Heaviest set</h3>
+    <p class="sheet-body">Each workout is shown by its heaviest working set: the highest weight you lifted that day.</p>
+    <p class="formula">heaviest = highest weight · ties → more reps</p>
+    <p class="sheet-body muted">Example: 185 × 8 and 195 × 5 → the chart shows 195 lb × 5.<br>Warmups don't count, and only base reps are used (drops, myo-rep mini-sets and forced reps are left out).</p>`;
+  openSheet(body + '<div class="actions"><button class="primary" data-a="ok">Got it</button></div>', (e) => { if (e.target.closest('[data-a]')) closeSheet(); });
 }
 
 function niceStep(range, targetTicks) {
