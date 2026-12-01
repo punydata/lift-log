@@ -2,7 +2,7 @@
 // Pure functions only (no screen or storage code), so they can be shared by
 // the database upgrade, the import, and the app itself.
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export function uid() {
   if (self.crypto && crypto.randomUUID) return crypto.randomUUID();
@@ -36,9 +36,18 @@ export function normalizeVariant(v, fallbackDate) {
     name: String(v.name ?? '').trim() || 'Unnamed',
     hidden: v.hidden !== undefined ? !!v.hidden : !!v.archived,
     createdAt: created,
-    updatedAt: v.updatedAt || created
+    updatedAt: v.updatedAt || created,
+    subvariants: (v.subvariants || []).map((x) => normalizeChild(x, created)), // v3: further breakdowns of this variant
+    machines: (v.machines || []).map((x) => normalizeChild(x, created))        // v3: named machines (for "Machine" variants)
   };
 }
+// subvariants and machines share one simple shape
+export function normalizeChild(x, fallbackDate) {
+  const created = x.createdAt || fallbackDate || nowIso();
+  return { id: x.id || uid(), name: String(x.name ?? '').trim() || 'Unnamed', hidden: !!x.hidden, createdAt: created, updatedAt: x.updatedAt || created };
+}
+// A variant gets a machine list when its name contains the word "machine" ("Machine", "Plate-loaded machine", "Smith Machine").
+export const isMachineVariant = (v) => !!v && nameWords(v.name).includes('machine');
 export function normalizeActivity(a) {
   const created = a.createdAt || nowIso();
   return { id: a.id || uid(), name: String(a.name ?? '').trim() || 'Unnamed', hidden: !!a.hidden, createdAt: created, updatedAt: a.updatedAt || created };
@@ -62,7 +71,8 @@ export function normalizeEntry(e) {
   if (e.kind === 'cardio') {
     return { id: e.id || uid(), kind: 'cardio', activityId: e.activityId || null, minutes: intOrNull(e.minutes), miles: numOrNull(e.miles), calories: intOrNull(e.calories), note: String(e.note ?? '') };
   }
-  return { id: e.id || uid(), kind: 'lift', exerciseId: e.exerciseId || null, variantId: e.variantId || null, note: String(e.note ?? ''), sets: (e.sets || []).map(normalizeSet) };
+  return { id: e.id || uid(), kind: 'lift', exerciseId: e.exerciseId || null, variantId: e.variantId || null,
+    subvariantId: e.subvariantId || null, machineId: e.machineId || null, note: String(e.note ?? ''), sets: (e.sets || []).map(normalizeSet) };
 }
 export function normalizeWorkout(w) {
   const created = w.createdAt || w.date || nowIso();
@@ -145,4 +155,37 @@ export function weeklyStreak(workoutDates, weekStart, today = new Date()) {
   let n = 0;
   while (weeks.has(dayKey(wk))) { n++; wk = addDays(wk, -7); }
   return { weeks: n, thisWeekDone };
+}
+
+// ---------- weigh-ins (v3) ----------
+// One per calendar day. date = 'YYYY-MM-DD' (local), weight in lb.
+export function normalizeWeighIn(x) {
+  const created = x.createdAt || nowIso();
+  return { id: x.id || uid(), date: String(x.date || '').slice(0, 10), weight: numOrNull(x.weight), createdAt: created, updatedAt: x.updatedAt || created };
+}
+const dayNum = (key) => { const [y, m, d] = key.split('-').map(Number); return Math.round(Date.UTC(y, m - 1, d) / 86400000); };
+export { dayNum };
+// Trend weight: an exponentially weighted moving average (as in "The Hacker's Diet").
+// Each day the trend moves 10% of the way toward that day's weigh-in; gaps between
+// weigh-ins are handled as if the trend kept easing over the missing days.
+export const TREND_ALPHA = 0.1;
+export function trendSeries(weighIns) {
+  const pts = weighIns.filter((x) => x.weight !== null && x.date).slice().sort((a, b) => a.date.localeCompare(b.date));
+  let trend = null, prevDay = null;
+  return pts.map((p) => {
+    const day = dayNum(p.date);
+    if (trend === null) trend = p.weight;
+    else { const a = 1 - Math.pow(1 - TREND_ALPHA, Math.max(1, day - prevDay)); trend += a * (p.weight - trend); }
+    prevDay = day;
+    return { date: p.date, day, weight: p.weight, trend, id: p.id };
+  });
+}
+// Rate of change in lb/week: least-squares slope of the trend line over the given points.
+// Needs at least 2 weigh-ins at least 3 days apart, otherwise null.
+export function weeklyRate(series) {
+  if (series.length < 2 || series[series.length - 1].day - series[0].day < 3) return null;
+  const n = series.length, mx = series.reduce((a, p) => a + p.day, 0) / n, my = series.reduce((a, p) => a + p.trend, 0) / n;
+  let num = 0, den = 0;
+  for (const p of series) { num += (p.day - mx) * (p.trend - my); den += (p.day - mx) ** 2; }
+  return den ? (num / den) * 7 : null;
 }

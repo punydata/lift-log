@@ -1,19 +1,19 @@
 import * as db from './db.js';
-import { findNameMatches, normalizeWorkout, startOfWeek, dayKey, addDays, weeklyStreak, nameKey, nowIso } from './model.js';
+import { findNameMatches, normalizeWorkout, normalizeExercise, startOfWeek, dayKey, addDays, weeklyStreak, nameKey, nowIso, isMachineVariant, trendSeries, weeklyRate, dayNum, TREND_ALPHA } from './model.js';
 import { buildExportZip, readImportFile, planImport } from './backup.js';
 
 // ============================================================
 // State: everything is loaded into memory at start; every change is
 // written straight back to on-device storage.
 // ============================================================
-const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map() };
+const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map(), wi: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.6.0';
+const APP_VERSION = 'v0.7.0-dev.1';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
 // Which optional fields are shown. Saved on the phone; turning one off only hides it.
-const DEFAULT_SETTINGS = { variant: true, setTypes: true, rom: true, rpe: true, notes: true, history: true };
+const DEFAULT_SETTINGS = { variant: true, setTypes: true, rom: true, rpe: true, notes: true, history: true, subvariants: false, machines: false, weighHome: true };
 const SETTING_LABELS = [
   ['variant', 'Exercise variants', 'Barbell, Dumbbell, Cable… Off: the variant step is skipped when adding exercises.'],
   ['setTypes', 'Set types', 'Warmup, Drop Set, Superset, Myo-rep Match, Force Reps'],
@@ -33,8 +33,14 @@ const THEMES = [
   ['deep-end', 'Deep End', 'Navy dark', '#0E1A28', '#16263A', '#4FC3F7', '#F78FB3'],
   ['afterhours', 'Afterhours', 'Synthwave dark', '#160F29', '#221A3D', '#FF4FA3', '#3DDBD9']
 ];
+// Advanced options: off by default. Turning one off only hides it; logged data is kept and returns when switched back on.
+const ADVANCED_LABELS = [
+  ['subvariants', 'Subvariants', 'Finer breakdowns inside a variant (e.g. Barbell → Close-Grip, Wide-Grip). Added in the Library, picked when logging.'],
+  ['machines', 'Machines', 'For variants named “Machine”: keep a list of the specific machines and pick which one you used.']
+];
 let SETTINGS = { ...DEFAULT_SETTINGS };
-let META = { lastBackup: null, progressKey: null, chartMode: 'heaviest', theme: 'chalk', weekStart: 'mon', showStreak: true, calView: 'month', libTab: 'exercises' };
+let META = { lastBackup: null, progressKey: null, chartMode: 'heaviest', theme: 'chalk', weekStart: 'mon', showStreak: true, calView: 'month', libTab: 'exercises',
+  progTab: 'lifts', wRange: '3m', wLines: { actual: true, trend: true } };
 async function saveSettings() { await db.put('meta', { key: 'settings', value: SETTINGS }); }
 async function saveMeta() { await db.put('meta', { key: 'meta', value: META }); }
 
@@ -73,11 +79,23 @@ const isLift = (e) => e.kind !== 'cardio';
 const liftEntries = (w) => w.entries.filter(isLift);
 const withBack = (hash, back) => `${hash}?back=${encodeURIComponent(back)}`;
 
-function exLabel(entry) {
-  const ex = S.ex.get(entry.exerciseId);
-  const v = ex && entry.variantId ? ex.variants.find((x) => x.id === entry.variantId) : null;
-  return { name: ex ? ex.name : '(deleted exercise)', variant: v && SETTINGS.variant ? v.name : '' };
+// The pieces of an exercise entry, respecting which levels are switched on in Settings.
+function entryParts(e) {
+  const ex = S.ex.get(e.exerciseId) || null;
+  const v = ex && e.variantId && SETTINGS.variant ? ex.variants.find((x) => x.id === e.variantId) || null : null;
+  const sv = v && e.subvariantId && SETTINGS.subvariants ? (v.subvariants || []).find((x) => x.id === e.subvariantId) || null : null;
+  const mc = v && e.machineId && SETTINGS.machines ? (v.machines || []).find((x) => x.id === e.machineId) || null : null;
+  return { ex, v, sv, mc };
 }
+// Full name: subvariant, variant, machine, exercise — e.g. "Close-Grip Barbell Bench Press".
+const fullName = ({ ex, v, sv, mc }) => [sv && sv.name, v && v.name, mc && mc.name, ex ? ex.name : '(deleted exercise)'].filter(Boolean).join(' ');
+function exLabel(entry) {
+  const p = entryParts(entry);
+  return { name: fullName(p), base: p.ex ? p.ex.name : '(deleted exercise)', parts: p };
+}
+// The unit for history, charts and PRs. Levels that are switched off collapse together.
+const entryKey = (e) => [e.exerciseId, SETTINGS.variant ? e.variantId || '' : '', SETTINGS.variant && SETTINGS.subvariants ? e.subvariantId || '' : '', SETTINGS.variant && SETTINGS.machines ? e.machineId || '' : ''].join('|');
+const normKey = (k) => { const p = String(k || '').split('|'); while (p.length < 4) p.push(''); return p.slice(0, 4).join('|'); };
 const actName = (entry) => { const a = S.act.get(entry.activityId); return a ? a.name : '(deleted activity)'; };
 const entryName = (e) => (isLift(e) ? exLabel(e).name : actName(e));
 const isWarmup = (set) => set.types.includes('Warmup');
@@ -105,10 +123,10 @@ function applyTheme(id) {
 // Sheets (popups from the bottom of the screen)
 // ============================================================
 let sheetClose = null;
-function openSheet(html, onClick, onInput, onDismiss) {
+function openSheet(html, onClick, onInput, onDismiss, opts = {}) {
   closeSheet();
   const back = document.createElement('div');
-  back.className = 'backdrop';
+  back.className = 'backdrop' + (opts.top ? ' top' : ''); // top: lists with a search box stay above the keyboard
   back.innerHTML = `<div class="sheet" role="dialog">${html}</div>`;
   document.body.appendChild(back);
   back.addEventListener('click', (e) => {
@@ -131,6 +149,18 @@ function choiceSheet(title, body, buttons) {
     (e) => { const b = e.target.closest('[data-i]'); if (!b) return; closeSheet(); resolve(buttons[+b.dataset.i].value); }, null, () => resolve(null));
   });
 }
+// A one-field text prompt. Resolves the trimmed text, or null if cancelled.
+function inputSheet(title, value = '', placeholder = '') {
+  return new Promise((resolve) => {
+    const sh = openSheet(`<h3>${esc(title)}</h3><input id="sheet-input" value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off" autocapitalize="words">
+      <div class="actions"><button data-a="no">Cancel</button><button class="primary" data-a="ok">Save</button></div>`,
+    (e) => { const a = e.target.closest('[data-a]'); if (!a) return; const v = sh.querySelector('#sheet-input').value.trim(); closeSheet(); resolve(a.dataset.a === 'ok' && v ? v : null); },
+    null, () => resolve(null), { top: true });
+    const inp = sh.querySelector('#sheet-input');
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sh.querySelector('[data-a="ok"]').click(); } });
+    inp.focus();
+  });
+}
 function confirmSheet(message, okLabel = 'Delete') {
   return choiceSheet(message, '', [{ label: okLabel, value: true, kind: 'primary' }, { label: 'Cancel', value: false }]).then((v) => !!v);
 }
@@ -145,10 +175,11 @@ function showScale(kind) {
 // ============================================================
 // Duplicate check (adding or renaming exercises, variants and activities)
 // ============================================================
-const KIND_WORD = { exercise: 'exercise', variant: 'variant', activity: 'activity' };
+const KIND_WORD = { exercise: 'exercise', variant: 'variant', activity: 'activity', subvariant: 'subvariant', machine: 'machine' };
 // Returns { action: 'use', item } | { action: 'create' } | { action: 'cancel' }
 async function vetName(kind, name, { scope = null, selfId = null, mode = 'add' } = {}) {
-  const pool = kind === 'exercise' ? [...S.ex.values()] : kind === 'variant' ? scope.variants : [...S.act.values()];
+  const pool = kind === 'exercise' ? [...S.ex.values()] : kind === 'variant' ? scope.variants : kind === 'subvariant' ? scope.subvariants
+    : kind === 'machine' ? scope.machines : [...S.act.values()];
   const { exact, close } = findNameMatches(pool, name, selfId);
   const q = (s) => `“${s}”`;
   if (exact) {
@@ -311,6 +342,16 @@ function streakBadge() {
   const sub = weeks === 0 ? 'Log one workout this week to start one' : thisWeekDone ? 'This week is done ✓' : 'Log a workout this week to keep it going';
   return `<button class="streak" data-act="streak"><span class="streak-n">${weeks}</span><span class="grow"><b>week streak</b><small>${esc(sub)}</small></span><span class="chev">›</span></button>`;
 }
+// Home weigh-in: a quick form with a reminder until today's weigh-in is in, then a one-line summary.
+function weighCard() {
+  if (!SETTINGS.weighHome) return '';
+  const t = weighByDate(todayKey());
+  if (t) return `<button class="weigh-done" data-act="weigh-open"><span class="grow">Weigh-in · <b>${fmtNum(t.weight)} lb</b> today ✓</span><span class="chev">›</span></button>`;
+  return `<section class="card weigh-card"><div class="weigh-title"><b>Weigh in</b><span class="faint small">You haven't weighed in today</span></div>
+    <div class="weigh-row"><input id="hw-w" class="num" inputmode="decimal" placeholder="lb" autocomplete="off" aria-label="Weight in lb">
+      <input id="hw-d" type="date" value="${todayKey()}" max="${todayKey()}" aria-label="Date">
+      <button class="primary" data-act="weigh-save">Save</button></div><div id="hw-err" class="err small"></div></section>`;
+}
 function renderHome() {
   const cur = inProgress();
   const scrollYear = META.calView === 'year';
@@ -319,6 +360,7 @@ function renderHome() {
     <main class="home">
       ${renderCalendar()}
       ${streakBadge()}
+      ${weighCard()}
       ${cur ? `<button class="banner" data-nav="${esc(withBack('#/workout/' + cur.id, '#/'))}">Continue workout<small>${esc(cur.name || (cur.type === 'cardio' ? 'Cardio' : 'Workout'))} · ${plural(cur.entries.length, cur.type === 'cardio' ? 'entry' : 'exercise').replace('entrys', 'entries')}</small></button>` : ''}
       <button class="primary block start-btn" data-act="start-workout">Start workout</button>
       <nav class="nav-row">
@@ -428,11 +470,12 @@ function rerenderEntry(entryId, focusSel) {
 }
 
 function entryCard(w, e) {
-  const { name, variant } = exLabel(e);
+  const { base, parts } = exLabel(e);
+  const mods = [parts.sv, parts.v, parts.mc].filter(Boolean).map((x) => x.name).join(' ');
   let workNo = 0;
   const sets = e.sets.map((s) => setRow(e, s, isWarmup(s) ? 'W' : String(++workNo))).join('');
   return `<section class="card entry" data-entry="${esc(e.id)}">
-    <div class="entry-head"><h2>${esc(name)}${variant ? ` <span class="variant">· ${esc(variant)}</span>` : ''}</h2>
+    <div class="entry-head"><h2>${mods ? `<span class="variant">${esc(mods)}</span> ` : ''}${esc(base)}</h2>
       <button data-act="entry-menu" aria-label="Exercise options">⋯</button></div>
     ${SETTINGS.history ? historyPanel(w, e) : ''}
     ${SETTINGS.rom || SETTINGS.rpe ? `<div class="legend">${SETTINGS.rom ? '<button data-act="scale" data-kind="rom">ROM ⓘ</button>' : ''}${SETTINGS.rpe ? '<button data-act="scale" data-kind="rpe">RPE ⓘ</button>' : ''}</div>` : ''}
@@ -530,11 +573,11 @@ function formatSet(s) {
   if (SETTINGS.rpe && s.rpe) t += ` @${s.rpe}`;
   return t;
 }
-function historyFor(exerciseId, variantId, excludeId, beforeIso, limit = 3) {
+function historyFor(key, excludeId, beforeIso, limit = 3) {
   const out = [];
   for (const w of sortedWorkouts()) {
     if (w.id === excludeId || (beforeIso && w.date > beforeIso)) continue;
-    const entries = liftEntries(w).filter((e) => e.exerciseId === exerciseId && (e.variantId || null) === (variantId || null));
+    const entries = liftEntries(w).filter((e) => entryKey(e) === key);
     if (!entries.length) continue;
     const sets = entries.flatMap((e) => e.sets).filter((s) => !isWarmup(s) && !isBlank(s));
     const notes = SETTINGS.notes ? entries.map((e) => e.note).filter(Boolean) : [];
@@ -545,7 +588,7 @@ function historyFor(exerciseId, variantId, excludeId, beforeIso, limit = 3) {
   return out;
 }
 function historyPanel(w, e) {
-  const h = historyFor(e.exerciseId, e.variantId, w.id, w.date);
+  const h = historyFor(entryKey(e), w.id, w.date);
   if (!h.length) return `<div class="history faint">No previous sessions yet.</div>`;
   const back = '#/workout/' + w.id;
   return `<div class="history">${h.map((x) => `<button class="h-row" data-nav="${esc(withBack('#/workout/' + x.id, back))}"><span class="h-date">${esc(shortDate(x.date))}</span> ${esc(x.sets.map(formatSet).join(', ') || '—')}
@@ -754,7 +797,7 @@ function pickerHtml(kind) {
     <div class="pick-list" id="pick-list"></div>`;
 }
 function openPicker(kind) {
-  const sheet = openSheet(pickerHtml(kind), onPickClick, (e, sh) => { if (e.target.id === 'pick-q') drawPickList(sh); });
+  const sheet = openSheet(pickerHtml(kind), onPickClick, (e, sh) => { if (e.target.id === 'pick-q') drawPickList(sh); }, null, { top: true });
   sheet.dataset.picker = kind;
   drawPickList(sheet);
   sheet.querySelector('#pick-q').focus();
@@ -810,7 +853,29 @@ async function onPickClick(e, sheet) {
   }
   if (vpick) {
     const ex = S.ex.get(sheet.dataset.ex);
-    return addEntry(ex, vpick.dataset.vpick || null);
+    return afterVariant(sheet, ex, vpick.dataset.vpick || null);
+  }
+  const cpick = e.target.closest('[data-cpick]');
+  if (cpick) { // a subvariant or machine was chosen ("" = none / not specified)
+    const ex = S.ex.get(sheet.dataset.ex), vId = sheet.dataset.var;
+    if (sheet.dataset.step === 'subvariant') return afterSubvariant(sheet, ex, vId, cpick.dataset.cpick || null);
+    return addEntry(ex, vId, sheet.dataset.sub || null, cpick.dataset.cpick || null);
+  }
+  if (e.target.closest('[data-newchild]')) {
+    const ex = S.ex.get(sheet.dataset.ex), v = ex.variants.find((x) => x.id === sheet.dataset.var);
+    const step = sheet.dataset.step, key = step === 'subvariant' ? 'subvariants' : 'machines';
+    const input = sheet.querySelector('#newchild');
+    const name = input.value.trim();
+    if (!name) { input.focus(); return; }
+    const r = await vetName(step, name, { scope: v });
+    const again = currentPicker('exercise'); Object.assign(again.dataset, { ex: ex.id, var: v.id, sub: sheet.dataset.sub || '' });
+    if (r.action === 'cancel') return drawChildStep(again, ex, v, step);
+    let c = r.action === 'use' ? r.item : null;
+    if (!c) { c = { id: db.uid(), name, hidden: false, createdAt: nowIso(), updatedAt: nowIso() }; v[key].push(c); }
+    c.hidden = false;
+    await saveExercise(ex);
+    if (step === 'subvariant') return afterSubvariant(again, ex, v.id, c.id);
+    return addEntry(ex, v.id, again.dataset.sub || null, c.id);
   }
   if (e.target.closest('[data-newvar]')) {
     const ex = S.ex.get(sheet.dataset.ex);
@@ -820,10 +885,10 @@ async function onPickClick(e, sheet) {
     const r = await vetName('variant', name, { scope: ex });
     if (r.action === 'cancel') return drawVariantStep(currentPicker('exercise'), ex, false);
     let v = r.action === 'use' ? r.item : null;
-    if (!v) { v = { id: db.uid(), name, hidden: false, createdAt: nowIso(), updatedAt: nowIso() }; ex.variants.push(v); }
+    if (!v) { v = { id: db.uid(), name, hidden: false, createdAt: nowIso(), updatedAt: nowIso(), subvariants: [], machines: [] }; ex.variants.push(v); }
     v.hidden = false;
     await saveExercise(ex);
-    return addEntry(ex, v.id);
+    return afterVariant(currentPicker('exercise'), ex, v.id);
   }
   if (e.target.closest('[data-back]')) {
     sheet.innerHTML = pickerHtml(kind);
@@ -838,12 +903,38 @@ function pickItem(kind, item) {
   if (kind === 'activity') return addCardioEntry(item);
   const vs = activeVariants(item);
   if (!SETTINGS.variant) return addEntry(item, null);
-  if (vs.length <= 1) return addEntry(item, vs[0] ? vs[0].id : null);
+  if (vs.length <= 1) return afterVariant(currentPicker('exercise'), item, vs[0] ? vs[0].id : null);
   return drawVariantStep(currentPicker('exercise'), item, false);
+}
+// After the variant: ask for a subvariant (if that option is on and the variant has some),
+// then a machine (if that option is on and it's a machine variant). Otherwise add straight away.
+const activeKids = (v, key) => (v && v[key] ? v[key].filter((c) => !c.hidden) : []);
+function afterVariant(sheet, ex, vId) {
+  const v = vId ? ex.variants.find((x) => x.id === vId) : null;
+  if (v && SETTINGS.subvariants && activeKids(v, 'subvariants').length) { Object.assign(sheet.dataset, { ex: ex.id, var: v.id, sub: '' }); return drawChildStep(sheet, ex, v, 'subvariant'); }
+  return afterSubvariant(sheet, ex, vId, null);
+}
+function afterSubvariant(sheet, ex, vId, subId) {
+  const v = vId ? ex.variants.find((x) => x.id === vId) : null;
+  if (v && SETTINGS.machines && isMachineVariant(v)) { Object.assign(sheet.dataset, { ex: ex.id, var: v.id, sub: subId || '' }); return drawChildStep(sheet, ex, v, 'machine'); }
+  return addEntry(ex, vId, subId, null);
+}
+function drawChildStep(sheet, ex, v, step) {
+  sheet.dataset.step = step;
+  const isSub = step === 'subvariant';
+  const kids = activeKids(v, isSub ? 'subvariants' : 'machines');
+  const sv = sheet.dataset.sub ? (v.subvariants || []).find((c) => c.id === sheet.dataset.sub) : null;
+  const title = [sv && sv.name, v.name, ex.name].filter(Boolean).join(' ');
+  sheet.innerHTML = `<h3>${esc(title)}</h3>
+    <p class="muted small" style="margin:-6px 0 12px">${isSub ? 'Which subvariant?' : 'Which machine?'}</p>
+    <div class="variant-grid">${kids.map((c) => `<button data-cpick="${esc(c.id)}">${esc(c.name)}</button>`).join('')}
+      <button data-cpick="" class="ghost-outline">${isSub ? 'None' : 'Not specified'}</button></div>
+    <div class="row" style="margin-top:10px"><input id="newchild" class="grow" placeholder="${isSub ? 'New subvariant (e.g. Close-Grip)' : 'New machine (e.g. Hammer Strength)'}" autocomplete="off" autocapitalize="words"><button data-newchild="1">Add</button></div>
+    <div class="actions"><button data-back="1">‹ Back</button></div>`;
 }
 
 function drawVariantStep(sheet, ex, isNew) {
-  sheet.dataset.ex = ex.id;
+  sheet.dataset.ex = ex.id; sheet.dataset.step = 'variant';
   const vs = activeVariants(ex);
   sheet.innerHTML = `<h3>${esc(ex.name)}</h3>
     <p class="muted small" style="margin:-6px 0 12px">${isNew ? 'Added to your library. Pick a variant, add one, or skip.' : 'Which variant?'}</p>
@@ -852,9 +943,9 @@ function drawVariantStep(sheet, ex, isNew) {
     <div class="actions">${isNew ? '<button data-vpick="">No variant</button>' : '<button data-back="1">‹ Back</button>'}</div>`;
 }
 
-async function addEntry(ex, variantId) {
+async function addEntry(ex, variantId, subvariantId = null, machineId = null) {
   const w = curWorkout();
-  const entry = { id: db.uid(), kind: 'lift', exerciseId: ex.id, variantId: variantId || null, note: '', sets: [newSet()] };
+  const entry = { id: db.uid(), kind: 'lift', exerciseId: ex.id, variantId: variantId || null, subvariantId: subvariantId || null, machineId: machineId || null, note: '', sets: [newSet()] };
   w.entries.push(entry);
   ex.lastUsed = nowIso();
   await Promise.all([saveWorkout(w), saveExercise(ex)]);
@@ -876,6 +967,12 @@ async function addCardioEntry(a) {
 function usage(exId, varId) {
   let n = 0;
   for (const w of S.wo.values()) for (const e of liftEntries(w)) if (e.exerciseId === exId && (varId === undefined || (e.variantId || null) === varId)) n++;
+  return n;
+}
+function kidUsage(exId, varId, kind, kidId) {
+  const f = kind === 'subvariant' ? 'subvariantId' : 'machineId';
+  let n = 0;
+  for (const w of S.wo.values()) for (const e of liftEntries(w)) if (e.exerciseId === exId && e.variantId === varId && e[f] === kidId) n++;
   return n;
 }
 function actUsage(actId) {
@@ -938,8 +1035,16 @@ function renderExerciseEdit(id) {
   curExId = id;
   const ex = S.ex.get(id);
   const uses = usage(ex.id);
+  const kidSection = (v, kind, label) => {
+    const key = kind === 'subvariant' ? 'subvariants' : 'machines';
+    const kids = v[key] || [];
+    return `<div class="kids" data-var="${esc(v.id)}"><span class="kids-label">${label}</span>
+      ${kids.map((c) => `<button class="kid-chip${c.hidden ? ' hid' : ''}" data-act="kid-menu" data-kind="${kind}" data-kid="${esc(c.id)}">${esc(c.name)}${c.hidden ? ' (hidden)' : ''}</button>`).join('')}
+      <button class="kid-add" data-act="kid-add" data-kind="${kind}">+ Add</button></div>`;
+  };
   const vrow = (v) => `<div class="var-row" data-var="${esc(v.id)}"><input data-vfield="name" value="${esc(v.name)}" autocomplete="off" autocapitalize="words">
-    <button data-act="var-menu" aria-label="Variant options">⋯</button></div>`;
+    <button data-act="var-menu" aria-label="Variant options">⋯</button></div>
+    ${SETTINGS.subvariants ? kidSection(v, 'subvariant', 'Subvariants') : ''}${SETTINGS.machines && isMachineVariant(v) ? kidSection(v, 'machine', 'Machines') : ''}`;
   const live = ex.variants.filter((v) => !v.hidden);
   const hid = ex.variants.filter((v) => v.hidden);
   const noVarUses = usage(ex.id, null);
@@ -974,7 +1079,7 @@ async function onExerciseAction(act, el) {
     const r = await vetName('variant', name, { scope: ex });
     if (r.action === 'cancel') return;
     if (r.action === 'use') r.item.hidden = false;
-    else ex.variants.push({ id: db.uid(), name, hidden: false, createdAt: nowIso(), updatedAt: nowIso() });
+    else ex.variants.push({ id: db.uid(), name, hidden: false, createdAt: nowIso(), updatedAt: nowIso(), subvariants: [], machines: [] });
     await saveExercise(ex); renderExerciseEdit(ex.id);
     document.getElementById('new-var').focus();
   } else if (act === 'var-menu') {
@@ -988,6 +1093,35 @@ async function onExerciseAction(act, el) {
     else if (choice === 'delete') ex.variants = ex.variants.filter((x) => x !== v);
     else if (choice === 'merge') return openMerge({ level: 'variant', ex, variant: v });
     else return;
+    await saveExercise(ex); renderExerciseEdit(ex.id);
+  } else if (act === 'kid-add' || act === 'kid-menu') {
+    const kind = el.dataset.kind, key = kind === 'subvariant' ? 'subvariants' : 'machines';
+    v[key] = v[key] || [];
+    if (act === 'kid-add') {
+      const name = await inputSheet(kind === 'subvariant' ? `New subvariant of ${v.name}` : `New ${v.name.toLowerCase()} for ${ex.name}`, '', kind === 'subvariant' ? 'e.g. Close-Grip' : 'e.g. Hammer Strength Iso-Lateral');
+      if (!name) return;
+      const r = await vetName(kind, name, { scope: v });
+      if (r.action === 'cancel') return;
+      if (r.action === 'use') r.item.hidden = false;
+      else v[key].push({ id: db.uid(), name, hidden: false, createdAt: nowIso(), updatedAt: nowIso() });
+    } else {
+      const c = v[key].find((x) => x.id === el.dataset.kid);
+      const used = kidUsage(ex.id, v.id, kind, c.id);
+      const choice = await choiceSheet(c.name, used ? `Used in ${plural(used, 'workout')}.` : 'Not used in any workout yet.', [
+        { label: 'Rename', value: 'rename' },
+        c.hidden ? { label: 'Unhide', value: 'unhide', kind: 'primary' } : used ? { label: 'Hide', value: 'hide' } : { label: 'Delete', value: 'delete', kind: 'danger' },
+        { label: 'Cancel', value: null }]);
+      if (choice === 'rename') {
+        const name = await inputSheet(`Rename ${kind}`, c.name);
+        if (!name || name === c.name) return;
+        const r = nameKey(name) === nameKey(c.name) ? { action: 'create' } : await vetName(kind, name, { scope: v, selfId: c.id, mode: 'rename' });
+        if (r.action !== 'create') return;
+        c.name = name; touch(c);
+      } else if (choice === 'hide') c.hidden = true;
+      else if (choice === 'unhide') c.hidden = false;
+      else if (choice === 'delete') v[key] = v[key].filter((x) => x !== c);
+      else return;
+    }
     await saveExercise(ex); renderExerciseEdit(ex.id);
   } else if (act === 'novar-menu') {
     const n = usage(ex.id, null);
@@ -1108,7 +1242,7 @@ function openMerge(src) {
     const tgt = (isAct ? S.act : S.ex).get(b.dataset.target);
     if (isAct) return openMergeConfirm(src, tgt, null);
     openSlotStep(src, tgt);
-  }, (e, sh) => { if (e.target.id === 'merge-q') sh.querySelector('#merge-list').innerHTML = list(e.target.value.trim()); });
+  }, (e, sh) => { if (e.target.id === 'merge-q') sh.querySelector('#merge-list').innerHTML = list(e.target.value.trim()); }, null, { top: true });
 }
 function openSlotStep(src, tgt) {
   const slots = [];
@@ -1195,10 +1329,28 @@ async function doMerge(src, tgt, slot) {
         else { tgt.variants.push(clone(sv)); m.variantMap[sv.id] = sv.id; m.addedVariantIds.push(sv.id); }
       }
     }
+    // subvariants and machines travel with their sets: same name in the destination variant → combined, otherwise copied over
+    m.addedKids = [];
+    const srcVarOf = (vid) => (src.level === 'variant' ? src.variant : vid ? src.ex.variants.find((x) => x.id === vid) : null) || null;
+    const carry = (srcV, tgtV, kind, id) => {
+      if (!id || !srcV || !tgtV) return null;
+      const key = kind === 'subvariant' ? 'subvariants' : 'machines';
+      tgtV[key] = tgtV[key] || [];
+      if (srcV === tgtV) return id;
+      const c = (srcV[key] || []).find((x) => x.id === id);
+      if (!c) return null;
+      const match = tgtV[key].find((x) => nameKey(x.name) === nameKey(c.name));
+      if (match) return match.id;
+      tgtV[key].push(clone(c)); m.addedKids.push({ variantId: tgtV.id, kind, id: c.id });
+      return c.id;
+    };
     for (const w of S.wo.values()) for (const e of liftEntries(w)) if (srcMatches(src, e)) {
       const toVar = keep ? (e.variantId ? m.variantMap[e.variantId] || null : null) : tVarId;
-      m.moved.push({ workoutId: w.id, entryId: e.id, fromExerciseId: e.exerciseId, fromVariantId: e.variantId || null, toExerciseId: tgt.id, toVariantId: toVar });
-      e.exerciseId = tgt.id; e.variantId = toVar; changedW.add(w);
+      const tgtV = toVar ? tgt.variants.find((x) => x.id === toVar) : null, sV = srcVarOf(e.variantId);
+      const toSub = carry(sV, tgtV, 'subvariant', e.subvariantId), toMach = carry(sV, tgtV, 'machine', e.machineId);
+      m.moved.push({ workoutId: w.id, entryId: e.id, fromExerciseId: e.exerciseId, fromVariantId: e.variantId || null, toExerciseId: tgt.id, toVariantId: toVar,
+        fromSubvariantId: e.subvariantId || null, fromMachineId: e.machineId || null, toSubvariantId: toSub, toMachineId: toMach });
+      e.exerciseId = tgt.id; e.variantId = toVar; e.subvariantId = toSub; e.machineId = toMach; changedW.add(w);
     }
     tgt.hidden = false; if (tv) tv.hidden = false;
     if (src.level === 'exercise') {
@@ -1269,10 +1421,23 @@ async function undoMerge(m) {
       tgt.variants = tgt.variants.filter((x) => x.id !== vid);
       if (users.length) { const copy = { ...clone(v), id: db.uid() }; tgt.variants.push(copy); users.forEach(([w, e]) => { e.variantId = copy.id; changedW.add(w); }); }
     }
+    // subvariants/machines that were copied into a destination variant go back (kept as a copy if used since)
+    for (const k of m.addedKids || []) {
+      const tv = tgt.variants.find((x) => x.id === k.variantId);
+      if (!tv) continue;
+      const key = k.kind === 'subvariant' ? 'subvariants' : 'machines', f = k.kind === 'subvariant' ? 'subvariantId' : 'machineId';
+      const c = (tv[key] || []).find((x) => x.id === k.id);
+      if (!c) continue;
+      const users = [];
+      for (const w of S.wo.values()) for (const e of liftEntries(w)) if (e.exerciseId === tgt.id && e.variantId === tv.id && e[f] === k.id && !movedIds.has(e.id)) users.push([w, e]);
+      tv[key] = tv[key].filter((x) => x.id !== k.id);
+      if (users.length) { const copy = { ...clone(c), id: db.uid() }; tv[key].push(copy); users.forEach(([w, e]) => { e[f] = copy.id; changedW.add(w); }); }
+    }
     for (const mv of m.moved) {
       const f = findEntry(mv);
       if (f && isLift(f.e) && f.e.exerciseId === mv.toExerciseId && (f.e.variantId || null) === (mv.toVariantId || null)) {
-        f.e.exerciseId = mv.fromExerciseId; f.e.variantId = mv.fromVariantId; changedW.add(f.w);
+        f.e.exerciseId = mv.fromExerciseId; f.e.variantId = mv.fromVariantId;
+        f.e.subvariantId = mv.fromSubvariantId || null; f.e.machineId = mv.fromMachineId || null; changedW.add(f.w);
       }
     }
     tgt.hidden = !!m.targetWasHidden;
@@ -1288,33 +1453,61 @@ async function undoMerge(m) {
 }
 
 // ============================================================
-// Progress dashboard (weights only)
+// Progress: lifts (by exercise → variant → subvariant → machine) and body weight
 // ============================================================
-const comboKey = (exerciseId, variantId) => `${exerciseId}|${variantId || ''}`;
 const e1rm = (s) => s.weight * (1 + s.reps / 30);
 const usable = (s) => !isWarmup(s) && s.weight !== null && s.reps !== null;
+const LEVELS = ['exercise', 'variant', 'subvariant', 'machine'];
 
-function progressCombos() {
+// Every exercise combination that has at least one working set.
+function liftCombos() {
   const seen = new Map();
-  for (const w of sortedWorkouts()) {
-    for (const e of liftEntries(w)) {
-      if (!e.sets.some(usable)) continue;
-      const k = comboKey(e.exerciseId, e.variantId);
-      if (seen.has(k)) continue;
-      const ex = S.ex.get(e.exerciseId);
-      const v = ex && e.variantId ? ex.variants.find((x) => x.id === e.variantId) : null;
-      seen.set(k, { key: k, label: (ex ? ex.name : '(deleted)') + (v ? ' · ' + v.name : '') + (ex && ex.hidden ? ' (hidden)' : '') });
-    }
+  for (const w of S.wo.values()) for (const e of liftEntries(w)) {
+    if (!e.sets.some(usable)) continue;
+    const key = entryKey(e);
+    if (!seen.has(key)) seen.set(key, { key, ids: key.split('|'), workouts: new Set() });
+    seen.get(key).workouts.add(w.id);
   }
   return [...seen.values()];
 }
+// Name of one level's value ('' = nothing chosen at that level).
+function levelName(level, ids, i) {
+  const ex = S.ex.get(ids[0]);
+  if (level === 'exercise') return ex ? ex.name + (ex.hidden ? ' (hidden)' : '') : '(deleted exercise)';
+  const v = ex && ids[1] ? ex.variants.find((x) => x.id === ids[1]) : null;
+  if (level === 'variant') return v ? v.name + (v.hidden ? ' (hidden)' : '') : 'No variant';
+  const kid = v && ids[i] ? (v[level === 'subvariant' ? 'subvariants' : 'machines'] || []).find((x) => x.id === ids[i]) : null;
+  if (level === 'subvariant') return kid ? kid.name : 'No subvariant';
+  return kid ? kid.name : 'Machine not specified';
+}
+function keyName(key) {
+  const ids = normKey(key).split('|');
+  return fullName(entryParts({ exerciseId: ids[0], variantId: ids[1] || null, subvariantId: ids[2] || null, machineId: ids[3] || null }));
+}
+// Distinct values at the next level under a path, with how many workouts each covers.
+function childrenAt(combos, path) {
+  const m = new Map();
+  for (const c of combos) {
+    if (path.some((p, i) => c.ids[i] !== p)) continue;
+    const val = c.ids[path.length];
+    if (!m.has(val)) m.set(val, new Set());
+    c.workouts.forEach((w) => m.get(val).add(w));
+  }
+  return [...m.entries()].map(([val, ws]) => ({ val, count: ws.size }));
+}
+// Skip levels where there's nothing to choose (only one option).
+function settle(combos, path) {
+  path = path.slice();
+  while (path.length < 4) { const kids = childrenAt(combos, path); if (kids.length !== 1) break; path.push(kids[0].val); }
+  return path;
+}
 
-// One point per workout. Only working sets, only base reps.
 function progressPoints(key, mode) {
+  key = normKey(key);
   const pts = [];
   const workouts = [...S.wo.values()].sort((a, b) => a.date.localeCompare(b.date));
   for (const w of workouts) {
-    const sets = liftEntries(w).filter((e) => comboKey(e.exerciseId, e.variantId) === key).flatMap((e) => e.sets).filter(usable);
+    const sets = liftEntries(w).filter((e) => entryKey(e) === key).flatMap((e) => e.sets).filter(usable);
     if (!sets.length) continue;
     const heaviest = sets.reduce((best, s) => (!best || s.weight > best.weight || (s.weight === best.weight && s.reps > best.reps) ? s : best), null);
     let pick = heaviest;
@@ -1325,13 +1518,13 @@ function progressPoints(key, mode) {
   }
   return pts;
 }
-
 function repPRs(key) {
+  key = normKey(key);
   const best = new Map();
   const workouts = [...S.wo.values()].sort((a, b) => a.date.localeCompare(b.date));
   for (const w of workouts) {
     for (const e of liftEntries(w)) {
-      if (comboKey(e.exerciseId, e.variantId) !== key) continue;
+      if (entryKey(e) !== key) continue;
       for (const s of e.sets.filter(usable)) {
         if (s.reps < 1) continue;
         const cur = best.get(s.reps);
@@ -1342,26 +1535,35 @@ function repPRs(key) {
   return [...best.values()].sort((a, b) => a.reps - b.reps);
 }
 
-function niceStep(range, targetTicks) {
-  const raw = range / Math.max(1, targetTicks);
-  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
-  const n = raw / mag;
-  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
-}
-
 function renderProgress() {
-  const combos = progressCombos();
-  if (!combos.length) {
-    app.innerHTML = topbar('Progress', '#/', 'Home') + `<main><div class="empty">Log some working sets and your progress charts will show up here.</div></main>`;
-    return;
+  const tab = META.progTab === 'weight' ? 'weight' : 'lifts';
+  const head = topbar('Progress', '#/', 'Home') + `<main>
+    <div class="seg" role="group" aria-label="Progress section">
+      <button data-act="prog-tab" data-tab="lifts" class="${tab === 'lifts' ? 'on' : ''}">Lifts</button>
+      <button data-act="prog-tab" data-tab="weight" class="${tab === 'weight' ? 'on' : ''}">Body weight</button></div>`;
+  if (tab === 'weight') return renderWeightProgress(head);
+  const combos = liftCombos();
+  if (!combos.length) { app.innerHTML = head + `<div class="empty">Log some working sets and your progress charts will show up here.</div></main>`; return; }
+  let key = META.progressKey ? normKey(META.progressKey) : null;
+  if (!key || !combos.some((c) => c.key === key)) {
+    // default: the most recently trained combination
+    const recent = sortedWorkouts().flatMap((w) => liftEntries(w)).find((e) => e.sets.some(usable) && combos.some((c) => c.key === entryKey(e)));
+    key = recent ? entryKey(recent) : combos[0].key;
+    META.progressKey = key;
   }
-  if (!combos.some((c) => c.key === META.progressKey)) META.progressKey = combos[0].key;
+  const ids = key.split('|');
+  const crumbs = [];
+  for (let i = 0; i < 4; i++) {
+    const kids = childrenAt(combos, ids.slice(0, i));
+    if (i === 0 || kids.length > 1) crumbs.push(`<button class="crumb" data-act="browse" data-depth="${i}">${esc(levelName(LEVELS[i], ids, i))}</button>`);
+  }
   const mode = META.chartMode === 'e1rm' ? 'e1rm' : 'heaviest';
-  const sorted = [...combos].sort((a, b) => a.label.localeCompare(b.label));
-  const prs = repPRs(META.progressKey);
-  app.innerHTML = topbar('Progress', '#/', 'Home') + `<main>
-    <select id="prog-ex" class="prog-select" aria-label="Exercise">${sorted.map((c) => `<option value="${esc(c.key)}"${c.key === META.progressKey ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}</select>
-    <div class="seg-label">Chart workout progress by:</div>
+  const prs = repPRs(key);
+  app.innerHTML = head + `
+    <button class="pick-card" data-act="browse" data-depth="0"><span class="grow"><span class="pick-title">${esc(keyName(key))}</span>
+      <span class="pick-sub">Change exercise</span></span><span class="chev">›</span></button>
+    ${crumbs.length > 1 ? `<div class="crumbs">${crumbs.join('<span class="crumb-sep">›</span>')}</div>` : ''}
+    <div class="seg-label">Chart workout progress by: <button class="info-btn" data-act="e1rm-info" aria-label="How Best est. max works">ⓘ</button></div>
     <div class="seg" role="group" aria-label="Chart workout progress by">
       <button data-act="mode" data-mode="heaviest" class="${mode === 'heaviest' ? 'on' : ''}">Heaviest set</button>
       <button data-act="mode" data-mode="e1rm" class="${mode === 'e1rm' ? 'on' : ''}">Best est. max</button>
@@ -1377,7 +1579,61 @@ function renderProgress() {
     </div>
     <p class="faint small" style="text-align:center">Working sets only · base reps only (drops, myo-rep mini-sets and forced reps don't count)</p>
   </main>`;
-  drawChart(progressPoints(META.progressKey, mode));
+  drawChart(progressPoints(key, mode));
+}
+
+// Exercise browser: search exercises, then tap down through only the levels that have choices.
+function openLiftBrowser(startPath = []) {
+  const combos = liftCombos();
+  let path = startPath.slice();
+  const sheet = openSheet('', (e) => {
+    const crumb = e.target.closest('[data-up]');
+    if (crumb) { path = path.slice(0, +crumb.dataset.up); return draw(); }
+    const b = e.target.closest('[data-val]');
+    if (!b) return;
+    path = settle(combos, [...path, b.dataset.val]);
+    if (path.length === 4) { META.progressKey = path.join('|'); closeSheet(); saveMeta(); renderProgress(); return; }
+    draw();
+  }, (e) => { if (e.target.id === 'lb-q') drawList(); }, null, { top: true });
+  function drawList() {
+    const q = (sheet.querySelector('#lb-q') || {}).value || '';
+    const kids = childrenAt(combos, path);
+    const level = LEVELS[path.length];
+    let rows = kids.map((k) => ({ ...k, name: levelName(level, [...path, k.val], path.length) }));
+    if (level === 'exercise' && q.trim()) rows = rows.filter((r) => r.name.toLowerCase().includes(q.trim().toLowerCase()) || nameKey(r.name).includes(nameKey(q)));
+    rows.sort((a, b) => (a.val === '' ? 1 : b.val === '' ? -1 : a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })));
+    sheet.querySelector('#lb-list').innerHTML = rows.map((r) => {
+      const more = settle(combos, [...path, r.val]).length < 4;
+      return `<button data-val="${esc(r.val)}" class="lb-row"><span class="grow">${esc(r.name)}<small>${plural(r.count, 'workout')}</small></span>${more ? '<span class="chev">›</span>' : ''}</button>`;
+    }).join('') || '<p class="faint small">No matches.</p>';
+  }
+  function draw() {
+    const ids = [...path, '', '', ''];
+    const crumbs = path.map((v, i) => `<button class="crumb" data-up="${i}">${esc(levelName(LEVELS[i], ids, i))}</button>`);
+    const level = LEVELS[path.length];
+    sheet.innerHTML = `<h3>${path.length ? 'Pick a ' + level : 'Pick an exercise'}</h3>
+      ${path.length ? `<div class="crumbs"><button class="crumb" data-up="0">All exercises</button><span class="crumb-sep">›</span>${crumbs.join('<span class="crumb-sep">›</span>')}</div>`
+        : '<input id="lb-q" placeholder="Search exercises" autocomplete="off">'}
+      <div class="pick-list" id="lb-list"></div>`;
+    drawList();
+    const q = sheet.querySelector('#lb-q'); if (q) q.focus();
+  }
+  draw();
+}
+
+function showE1rmInfo() {
+  openSheet(`<h3>Best est. max</h3>
+    <p class="sheet-body">Estimates the most you could lift for one rep, using the Epley formula:</p>
+    <p class="formula">est. max = weight × (1 + reps ÷ 30)</p>
+    <p class="sheet-body muted">Example: 185 lb × 8 reps → 185 × (1 + 8 ÷ 30) ≈ 234 lb.<br>It's only used to choose which set represents each workout; the chart still shows that set's real weight and reps. Bodyweight and assisted sets (0 lb or less) use the heaviest set instead.</p>
+    <div class="actions"><button class="primary" data-a="ok">Got it</button></div>`, (e) => { if (e.target.closest('[data-a]')) closeSheet(); });
+}
+
+function niceStep(range, targetTicks) {
+  const raw = range / Math.max(1, targetTicks);
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const n = raw / mag;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
 }
 
 function drawChart(pts) {
@@ -1421,8 +1677,147 @@ function drawChart(pts) {
   if (W > avail + 1) box.insertAdjacentHTML('afterend', `<div class="faint small" style="text-align:center;padding:2px 0 6px">‹ swipe the chart for older workouts · ${pts.length} total</div>`);
 }
 
+
 async function onProgressAction(act, el) {
-  if (act === 'mode') { META.chartMode = el.dataset.mode; await saveMeta(); renderProgress(); }
+  if (act === 'prog-tab') { META.progTab = el.dataset.tab; renderProgress(); return saveMeta(); }
+  if (act === 'mode') { META.chartMode = el.dataset.mode; renderProgress(); return saveMeta(); }
+  if (act === 'e1rm-info') return showE1rmInfo();
+  if (act === 'browse') {
+    const ids = normKey(META.progressKey).split('|');
+    return openLiftBrowser(ids.slice(0, +el.dataset.depth));
+  }
+  if (act === 'w-range') { META.wRange = el.dataset.range; renderProgress(); return saveMeta(); }
+  if (act === 'w-line') {
+    const k = el.dataset.line; const next = { ...META.wLines, [k]: !META.wLines[k] };
+    if (!next.actual && !next.trend) return; // keep at least one line
+    META.wLines = next; renderProgress(); return saveMeta();
+  }
+  if (act === 'w-add') return openWeighSheet(null);
+  if (act === 'w-edit') return openWeighSheet(S.wi.get(el.dataset.weigh));
+  if (act === 'trend-info') return showTrendInfo();
+}
+
+// ============================================================
+// Body weight (weigh-ins)
+// ============================================================
+const W_RANGES = [['1w', '1W', 7], ['1m', '1M', 30], ['3m', '3M', 91], ['6m', '6M', 182], ['1y', '1Y', 365], ['all', 'All', null]];
+const RANGE_WORDS = { '1w': 'the last week', '1m': 'the last month', '3m': 'the last 3 months', '6m': 'the last 6 months', '1y': 'the last year', all: 'all time' };
+const weighByDate = (date) => [...S.wi.values()].find((x) => x.date === date) || null;
+const todayKey = () => dayKey(new Date());
+const fmtDay = (key, opts = { month: 'short', day: 'numeric' }) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString([], opts); };
+function fmtRate(r) {
+  if (r === null) return '—';
+  const v = Math.round(r * 10) / 10;
+  return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(1)} lb/week`;
+}
+
+function renderWeightProgress(head) {
+  const all = trendSeries([...S.wi.values()]);
+  if (!all.length) {
+    app.innerHTML = head + `<div class="empty">No weigh-ins yet. Log one here or from the home screen, and your trend will build from there.</div>
+      <button class="primary block" data-act="w-add">+ Add weigh-in</button></main>`;
+    return;
+  }
+  const range = W_RANGES.find((r) => r[0] === META.wRange) || W_RANGES[2];
+  const today = dayNum(todayKey());
+  const startDay = range[2] ? today - range[2] + 1 : all[0].day;
+  const shown = all.filter((p) => p.day >= startDay);
+  const rate = weeklyRate(shown);
+  const L = META.wLines;
+  app.innerHTML = head + `
+    <div class="seg seg6" role="group" aria-label="Time frame">${W_RANGES.map(([id, label]) => `<button data-act="w-range" data-range="${id}" class="${range[0] === id ? 'on' : ''}">${label}</button>`).join('')}</div>
+    <div class="card rate-card"><div class="grow"><div class="rate-label">Rate of change <button class="info-btn" data-act="trend-info" aria-label="How trend and rate work">ⓘ</button></div>
+      <div class="rate-value">${esc(fmtRate(rate))}</div>
+      <div class="faint small">${rate === null ? 'Needs at least 2 weigh-ins a few days apart in this time frame' : `Trend weight over ${RANGE_WORDS[range[0]]}`}</div></div>
+      ${shown.length ? `<div class="rate-now"><div class="faint small">Trend now</div><b>${fmtNum(Math.round(all[all.length - 1].trend * 10) / 10)}</b><span class="faint small"> lb</span></div>` : ''}</div>
+    <div class="card chart-card">
+      <div class="line-toggles">
+        <button class="line-toggle${L.actual ? ' on' : ''}" data-act="w-line" data-line="actual"><i class="lg-actual"></i>Actual weight</button>
+        <button class="line-toggle${L.trend ? ' on' : ''}" data-act="w-line" data-line="trend"><i class="lg-trend"></i>Trend weight</button>
+      </div>
+      <div id="wchart" class="wchart"></div>
+    </div>
+    <div class="row" style="justify-content:space-between;margin:18px 4px 8px"><span class="section-label" style="margin:0">Weigh-ins</span>
+      <button class="small-btn" data-act="w-add">+ Add</button></div>
+    ${shown.length ? shown.slice().reverse().map((p) => `<button class="list-item" data-act="w-edit" data-weigh="${esc(p.id)}"><div class="grow"><div class="title">${fmtNum(p.weight)} lb</div>
+      <div class="sub">${esc(fmtDay(p.date, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }))} · trend ${fmtNum(Math.round(p.trend * 10) / 10)}</div></div><span class="chev">›</span></button>`).join('')
+      : '<div class="empty">No weigh-ins in this time frame.</div>'}
+  </main>`;
+  drawWeightChart(shown, startDay, today);
+}
+
+function drawWeightChart(pts, startDay, endDay) {
+  const box = document.getElementById('wchart');
+  if (!box) return;
+  const L = META.wLines;
+  if (!pts.length) { box.innerHTML = '<div class="empty small">No weigh-ins in this time frame.</div>'; return; }
+  const W = Math.max(260, box.clientWidth), H = 220, padL = 40, padR = 10, top = 14, bottom = 24;
+  const vals = [...(L.actual ? pts.map((p) => p.weight) : []), ...(L.trend ? pts.map((p) => p.trend) : [])];
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi - lo < 2) { const mid = (hi + lo) / 2; lo = mid - 1; hi = mid + 1; }
+  const pad = (hi - lo) * 0.12; lo -= pad; hi += pad;
+  const span = Math.max(1, endDay - startDay);
+  const x = (d) => padL + ((d - startDay) / span) * (W - padL - padR);
+  const y = (v) => top + ((hi - v) / (hi - lo)) * (H - top - bottom);
+  const step = niceStep(hi - lo, 4);
+  const ticks = [];
+  for (let t = Math.ceil(lo / step) * step; t <= hi + 1e-9; t += step) ticks.push(Math.round(t * 10) / 10);
+  const grid = ticks.map((t) => `<line class="c-grid" x1="${padL}" x2="${W - padR}" y1="${y(t)}" y2="${y(t)}"/><text class="w-axis" x="${padL - 6}" y="${y(t) + 4}" text-anchor="end">${fmtNum(t)}</text>`).join('');
+  const dayKeyOf = (d) => { const dt = new Date(d * 86400000); return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`; };
+  const xl = [startDay, Math.round((startDay + endDay) / 2), endDay].map((d, i) => `<text class="w-axis" x="${x(d)}" y="${H - 6}" text-anchor="${['start', 'middle', 'end'][i]}">${esc(fmtDay(dayKeyOf(d)))}</text>`).join('');
+  const poly = (key) => (pts.length > 1 ? `<polyline class="${key === 'trend' ? 'w-trend' : 'w-actual'}" points="${pts.map((p) => `${x(p.day)},${y(p[key])}`).join(' ')}"/>` : '');
+  const dots = L.actual ? pts.map((p) => `<g class="c-hit" data-act="w-edit" data-weigh="${esc(p.id)}"><circle cx="${x(p.day)}" cy="${y(p.weight)}" r="12" fill="transparent"/><circle class="w-dot" cx="${x(p.day)}" cy="${y(p.weight)}" r="${pts.length > 60 ? 2 : 3.5}"/></g>`).join('') : '';
+  const tdots = !L.actual && L.trend ? pts.map((p) => `<g class="c-hit" data-act="w-edit" data-weigh="${esc(p.id)}"><circle cx="${x(p.day)}" cy="${y(p.trend)}" r="12" fill="transparent"/></g>`).join('') : '';
+  box.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Body weight over time">${grid}${xl}${L.actual ? poly('weight') : ''}${L.trend ? poly('trend') : ''}${dots}${tdots}</svg>`;
+}
+
+function showTrendInfo() {
+  openSheet(`<h3>Trend weight and rate</h3>
+    <p class="sheet-body">Body weight swings a few pounds day to day with water, salt and food. The <b>trend weight</b> smooths that out: each day it moves ${Math.round(TREND_ALPHA * 100)}% of the way toward that day's weigh-in (an exponentially weighted moving average, as used in “The Hacker's Diet”). Missed days are handled automatically.</p>
+    <p class="formula">trend = yesterday's trend + ${TREND_ALPHA} × (today's weight − yesterday's trend)</p>
+    <p class="sheet-body muted">The <b>rate</b> is the slope of the trend line across the time frame you've picked, shown per week. It needs at least two weigh-ins a few days apart.</p>
+    <div class="actions"><button class="primary" data-a="ok">Got it</button></div>`, (e) => { if (e.target.closest('[data-a]')) closeSheet(); });
+}
+
+// Add or edit a weigh-in. One per day: saving onto a day that already has one asks to replace it.
+function openWeighSheet(existing, presetDate) {
+  const date = existing ? existing.date : presetDate || todayKey();
+  const sheet = openSheet(`<h3>${existing ? 'Edit weigh-in' : 'Add weigh-in'}</h3>
+    <div class="weigh-row"><label>Weight<input id="ws-w" class="num" inputmode="decimal" value="${existing ? fmtNum(existing.weight) : ''}" placeholder="lb" autocomplete="off"></label>
+      <label>Date<input id="ws-d" type="date" value="${date}" max="${todayKey()}"></label></div>
+    <div id="ws-err" class="err small"></div>
+    <div class="actions">${existing ? '<button class="danger" data-a="del">Delete</button>' : '<button data-a="cancel">Cancel</button>'}<button class="primary" data-a="save">Save</button></div>`,
+  async (e) => {
+    const a = e.target.closest('[data-a]'); if (!a) return;
+    if (a.dataset.a === 'cancel') return closeSheet();
+    if (a.dataset.a === 'del') { closeSheet(); if (await confirmSheet(`Delete the ${fmtDay(existing.date)} weigh-in?`)) { S.wi.delete(existing.id); await db.remove('weighins', existing.id); refreshWeighViews(); } return; }
+    const ok = await saveWeighIn(sheet.querySelector('#ws-w').value, sheet.querySelector('#ws-d').value, existing, sheet.querySelector('#ws-err'));
+    if (ok) refreshWeighViews();
+  }, null, null, { top: true });
+  sheet.querySelector('#ws-w').focus();
+}
+function refreshWeighViews() { if (onView('#/progress')) renderProgress(); else if (location.hash === '' || location.hash === '#/' || location.hash.startsWith('#/?')) renderHome(); }
+async function saveWeighIn(rawWeight, date, existing, errEl) {
+  const weight = parseWeight(rawWeight);
+  const fail = (msg) => { if (errEl) errEl.textContent = msg; return false; };
+  if (weight === null || weight <= 0 || weight > 1500) return fail('Enter your weight in lb.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return fail('Pick a date.');
+  if (date > todayKey()) return fail('That date is in the future.');
+  const clash = weighByDate(date);
+  const ops = [];
+  if (clash && (!existing || clash.id !== existing.id)) {
+    closeSheet();
+    const replace = await confirmSheet(`You already weighed in on ${fmtDay(date)} (${fmtNum(clash.weight)} lb). Replace it with ${fmtNum(weight)} lb?`, 'Replace');
+    if (!replace) return false;
+    if (existing) { S.wi.delete(existing.id); ops.push({ store: 'weighins', del: existing.id }); }
+    existing = clash;
+  }
+  closeSheet();
+  const rec = existing ? { ...existing, date, weight, updatedAt: nowIso() } : { id: db.uid(), date, weight, createdAt: nowIso(), updatedAt: nowIso() };
+  S.wi.set(rec.id, rec);
+  ops.push({ store: 'weighins', put: rec });
+  await db.batch(ops);
+  return true;
 }
 
 // ============================================================
@@ -1453,11 +1848,22 @@ function renderSettings(msg) {
       <label class="toggle-row"><span class="grow"><span class="t-label">Weekly streak</span><span class="t-hint">Weeks in a row with at least one workout, shown on the home screen</span></span>
         <input type="checkbox" class="switch" data-pref="showStreak"${META.showStreak ? ' checked' : ''}></label>
     </div>
+    <div class="section-label">Body weight</div>
+    <div class="card">
+      <label class="toggle-row"><span class="grow"><span class="t-label">Weigh-in on home screen</span><span class="t-hint">Quick weigh-in and a daily reminder. Charts are under Progress → Body weight.</span></span>
+        <input type="checkbox" class="switch" data-setting="weighHome"${SETTINGS.weighHome ? ' checked' : ''}></label>
+    </div>
     <div class="section-label">Fields to show</div>
     <div class="card">
       ${SETTING_LABELS.map(([k, label, hint]) => `<label class="toggle-row"><span class="grow"><span class="t-label">${esc(label)}</span><span class="t-hint">${esc(hint)}</span></span>
         <input type="checkbox" class="switch" data-setting="${k}"${SETTINGS[k] ? ' checked' : ''}></label>`).join('')}
       <p class="faint small" style="margin:10px 0 0">Exercise, weight and reps are always shown. Turning a field off only hides it; anything already logged is kept.</p>
+    </div>
+    <div class="section-label">Advanced</div>
+    <div class="card">
+      ${ADVANCED_LABELS.map(([k, label, hint]) => `<label class="toggle-row"><span class="grow"><span class="t-label">${esc(label)}</span><span class="t-hint">${esc(hint)}</span></span>
+        <input type="checkbox" class="switch" data-setting="${k}"${SETTINGS[k] ? ' checked' : ''}></label>`).join('')}
+      <p class="faint small" style="margin:10px 0 0">Off by default. Turning one off just hides it: anything you logged with it stays saved and comes back when you switch it on. While off, its history is combined into the level above (e.g. all machines together).</p>
     </div>
     <div class="section-label">Data</div>
     <div class="card">
@@ -1475,7 +1881,7 @@ function renderSettings(msg) {
 }
 
 const backupState = () => ({
-  exercises: [...S.ex.values()], workouts: [...S.wo.values()], activities: [...S.act.values()], merges: [...S.merges.values()],
+  exercises: [...S.ex.values()], workouts: [...S.wo.values()], activities: [...S.act.values()], merges: [...S.merges.values()], weighins: [...S.wi.values()],
   settings: SETTINGS, prefs: { theme: META.theme, weekStart: META.weekStart, showStreak: META.showStreak }, appVersion: APP_VERSION
 });
 
@@ -1517,7 +1923,7 @@ async function importFromFile(file) {
   if (plan.possibleDuplicates.length) notes.push(`Possible duplicates (same name, different record): ${plan.possibleDuplicates.slice(0, 5).join(', ')}${plan.possibleDuplicates.length > 5 ? '…' : ''}. You can combine them with Merge afterwards.`);
   const nothing = !plan.ops.length;
   const go2 = await choiceSheet('Import backup?', `<table class="imp-table"><tr><th></th><th>New</th><th>Updated</th><th>Same</th></tr>
-      ${row('Workouts', s.workouts)}${row('Exercises', s.exercises)}${row('Cardio activities', s.activities)}</table>
+      ${row('Workouts', s.workouts)}${row('Exercises', s.exercises)}${row('Cardio activities', s.activities)}${row('Weigh-ins', s.weighins)}</table>
       ${notes.map((n) => `<span class="imp-note">${esc(n)}</span>`).join('')}${nothing ? '<span class="imp-note">Everything in this file is already on the phone.</span>' : ''}`,
   nothing ? [{ label: 'OK', value: null, kind: 'primary' }] : [{ label: 'Import', value: true, kind: 'primary' }, { label: 'Cancel', value: null }]);
   if (!go2) return;
@@ -1538,6 +1944,12 @@ app.addEventListener('click', async (e) => {
   if (!a || a.disabled) return;
   const act = a.dataset.act;
   if (act === 'start-workout') return openStartSheet();
+  if (act === 'weigh-save') {
+    const ok = await saveWeighIn(document.getElementById('hw-w').value, document.getElementById('hw-d').value, null, document.getElementById('hw-err'));
+    if (ok) renderHome();
+    return;
+  }
+  if (act === 'weigh-open') { META.progTab = 'weight'; saveMeta(); return go('#/progress'); }
   if (act === 'cal-prev') { calOffset--; return renderHome(); }
   if (act === 'cal-next') { calOffset = Math.min(0, calOffset + 1); return renderHome(); }
   // preference taps: update the screen first, then save in the background
@@ -1579,10 +1991,12 @@ app.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
   if (e.target.id === 'new-ex') { e.preventDefault(); libraryAdd(); }
   if (e.target.id === 'new-var') { e.preventDefault(); onExerciseAction('var-add', e.target); }
+  if (e.target.id === 'hw-w') { e.preventDefault(); app.querySelector('[data-act="weigh-save"]').click(); }
   if (e.target.dataset.exfield || e.target.dataset.vfield || e.target.dataset.actfield) { e.preventDefault(); e.target.blur(); }
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'newvar') { e.preventDefault(); e.target.parentElement.querySelector('[data-newvar]').click(); }
+  if (e.key === 'Enter' && e.target.id === 'newchild') { e.preventDefault(); e.target.parentElement.querySelector('[data-newchild]').click(); }
   if (e.key === 'Enter' && e.target.id === 'pick-q') {
     e.preventDefault();
     const first = document.querySelector('#pick-list button');
@@ -1606,12 +2020,15 @@ function showUpdateBanner() {
 }
 
 async function loadAll() {
-  const [exs, wos, acts, merges, st, mt] = await Promise.all([db.getAll('exercises'), db.getAll('workouts'), db.getAll('activities'), db.getAll('merges'), db.get('meta', 'settings'), db.get('meta', 'meta')]);
+  const [exs, wos, acts, merges, wis, st, mt] = await Promise.all([db.getAll('exercises'), db.getAll('workouts'), db.getAll('activities'), db.getAll('merges'), db.getAll('weighins'), db.get('meta', 'settings'), db.get('meta', 'meta')]);
   if (st) SETTINGS = { ...DEFAULT_SETTINGS, ...st.value };
   if (mt) META = { ...META, ...mt.value };
-  S.ex.clear(); S.wo.clear(); S.act.clear(); S.merges.clear();
-  exs.forEach((x) => S.ex.set(x.id, x));
-  wos.forEach((x) => S.wo.set(x.id, x));
+  S.ex.clear(); S.wo.clear(); S.act.clear(); S.merges.clear(); S.wi.clear();
+  wis.forEach((x) => S.wi.set(x.id, x));
+  META.wLines = { actual: true, trend: true, ...(META.wLines || {}) };
+  // normalize on load, so every record in memory has the current shape (missing new fields filled in)
+  exs.forEach((x) => S.ex.set(x.id, normalizeExercise(x)));
+  wos.forEach((x) => S.wo.set(x.id, normalizeWorkout(x)));
   acts.forEach((x) => S.act.set(x.id, x));
   merges.forEach((x) => S.merges.set(x.id, x));
 }
@@ -1636,5 +2053,5 @@ boot().catch((err) => { app.innerHTML = `<div class="empty">Something went wrong
 // for automated testing
 window.__liftlog = {
   S, get SETTINGS() { return SETTINGS; }, get META() { return META; }, progressPoints, repPRs, doMerge, undoMerge, loadAll,
-  backupState, vetName, route, APP_VERSION
+  backupState, vetName, route, APP_VERSION, saveWeighIn, entryKey, keyName
 };
