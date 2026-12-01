@@ -2,11 +2,11 @@
 import { normalizeExercise, normalizeWorkout, SCHEMA_VERSION, uid as makeId } from './model.js';
 
 const DB_NAME = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.DB_NAME) || 'liftlog';
-const DB_VERSION = 2;
-export const STORES = ['exercises', 'workouts', 'activities', 'merges', 'meta'];
+const DB_VERSION = 3;
+export const STORES = ['exercises', 'workouts', 'activities', 'merges', 'weighins', 'meta'];
 let dbPromise;
 
-// Version 1 → 2 (app v0.6.0). Runs once, inside the browser's upgrade transaction:
+// Version 1 → 2 (app v0.6.0); version 2 → 3 (app v0.7.0) further down. Runs once, inside the browser's upgrade transaction:
 // if anything fails, the whole upgrade is rolled back and the old data stays as it was.
 function upgrade(d, tx, oldVersion) {
   if (!d.objectStoreNames.contains('exercises')) d.createObjectStore('exercises', { keyPath: 'id' });
@@ -22,6 +22,14 @@ function upgrade(d, tx, oldVersion) {
     each('exercises', (c) => { snap.put({ key: 'exercises:' + c.value.id, store: 'exercises', at, value: c.value }); c.update(normalizeExercise(c.value)); });
     each('workouts', (c) => { snap.put({ key: 'workouts:' + c.value.id, store: 'workouts', at, value: c.value }); c.update(normalizeWorkout(c.value)); });
     each('meta', (c) => { if (c.value.key !== 'schema') snap.put({ key: 'meta:' + c.value.key, store: 'meta', at, value: c.value }); });
+  }
+  // Version 2 → 3 (app v0.7.0): weigh-ins store; variants gain subvariants/machines lists and
+  // exercise entries gain subvariantId/machineId (all empty). Purely additive, so no snapshot is needed.
+  if (!d.objectStoreNames.contains('weighins')) d.createObjectStore('weighins', { keyPath: 'id' });
+  if (oldVersion === 2) {
+    const each = (name, fn) => { tx.objectStore(name).openCursor().onsuccess = (ev) => { const c = ev.target.result; if (c) { fn(c); c.continue(); } }; };
+    each('exercises', (c) => c.update(normalizeExercise(c.value)));
+    each('workouts', (c) => c.update(normalizeWorkout(c.value)));
   }
   tx.objectStore('meta').put({ key: 'schema', value: { version: SCHEMA_VERSION, upgradedAt: new Date().toISOString(), from: oldVersion } });
 }

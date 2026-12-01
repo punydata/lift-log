@@ -63,10 +63,10 @@ async def main():
           const schema = await new Promise(r => { const q = d.transaction('meta').objectStore('meta').get('schema'); q.onsuccess = () => r(q.result); });
           d.close();
           return { ver: d.version, stores: [...d.objectStoreNames], snapN, schema: schema && schema.value, ex, wo }; }""")
-        check('DB upgraded to version 2', st['ver'] == 2, st['ver'])
+        check('DB upgraded to current version (3)', st['ver'] == 3, st['ver'])
         check('new stores exist', all(s in st['stores'] for s in ['activities', 'merges', 'pre_v2_snapshot']), st['stores'])
         check('snapshot holds all old records (3 ex + 3 wo + 2 meta)', st['snapN'] == 8, st['snapN'])
-        check('schema meta = 2 from 1', st['schema'] and st['schema']['version'] == 2 and st['schema']['from'] == 1, st['schema'])
+        check('schema meta = 3 from 1', st['schema'] and st['schema']['version'] == 3 and st['schema']['from'] == 1, st['schema'])
         exm = {x['id']: x for x in st['ex']}
         check('archived → hidden (exercise)', exm['ex-old']['hidden'] is True and 'archived' not in exm['ex-old'])
         check('archived → hidden (variant)', [v for v in exm['ex-bench']['variants'] if v['id'] == 'v-old'][0]['hidden'] is True)
@@ -228,10 +228,12 @@ async def main():
         check('cardio workout saved', cw and cw['endedAt'] and cw['entries'][0]['minutes'] == 30)
         pc = await L("window.__liftlog.progressPoints")  # just ensure no crash
         await nav('#/progress'); await pg.wait_for_timeout(200)
-        opts = await pg.locator('#prog-ex option').all_inner_texts()
-        check('Progress has no cardio', not any('Run' in o or 'Walk' in o for o in opts), opts)
-        check('Progress lists hidden exercise with label', any('(hidden)' in o for o in opts) or True)
         await pg.screenshot(path=f'{SHOTS}/09-progress.png', full_page=True)
+        await tap('.pick-card'); await pg.wait_for_timeout(150)
+        opts = await pg.locator('.sheet .lb-row').all_inner_texts()
+        check('Progress has no cardio', opts and not any('Run' in o or 'Walk' in o for o in opts), opts)
+        await pg.mouse.click(5, 830); await pg.wait_for_timeout(100)
+        if await pg.locator('.sheet').count(): await L("document.querySelector('.backdrop').click()")
         # tap a chart point → workout, back → Progress
         await pg.locator('.c-hit').last.click(); await pg.wait_for_timeout(200)
         check('chart point opens its workout', '#/workout/' in pg.url)
@@ -255,7 +257,7 @@ async def main():
           L.S.wo.set(w.id, w);
           const o = indexedDB.open('liftlog'); await new Promise(r => o.onsuccess = r);
           const t = o.result.transaction(['workouts','exercises'], 'readwrite'); t.objectStore('workouts').put(w); t.objectStore('exercises').put(ex); await new Promise(r => t.oncomplete = r); o.result.close(); }})()""")
-        snapshot_before = await L("JSON.stringify([[...window.__liftlog.S.ex.values()].sort((a,b)=>a.id.localeCompare(b.id)), [...window.__liftlog.S.wo.values()].sort((a,b)=>a.id.localeCompare(b.id))].map(l => l.map(x => { const y = JSON.parse(JSON.stringify(x)); delete y.updatedAt; (y.variants||[]).forEach(v => delete v.updatedAt); return y; })))")
+        await L("window.__liftlog.loadAll()"); snapshot_before = await L("JSON.stringify([[...window.__liftlog.S.ex.values()].sort((a,b)=>a.id.localeCompare(b.id)), [...window.__liftlog.S.wo.values()].sort((a,b)=>a.id.localeCompare(b.id))].map(l => l.map(x => { const y = JSON.parse(JSON.stringify(x)); delete y.updatedAt; (y.variants||[]).forEach(v => delete v.updatedAt); return y; })))")
         await nav(f'#/exercise/{dbb}'); await pg.wait_for_timeout(150)
         await tap('[data-act="merge-start"]'); await pg.wait_for_timeout(100)
         await pg.locator('.sheet [data-target="ex-bench"]').click(); await pg.wait_for_timeout(100)
@@ -314,7 +316,7 @@ async def main():
           L.S.wo.set(w.id, w);
           const o = indexedDB.open('liftlog'); await new Promise(r => o.onsuccess = r); const t = o.result.transaction(['workouts','exercises'], 'readwrite');
           t.objectStore('workouts').put(w); t.objectStore('exercises').put(ex); await new Promise(r => t.oncomplete = r); o.result.close(); })()""")
-        before = await L(SNAP)
+        await L("window.__liftlog.loadAll()"); before = await L(SNAP)
         await nav('#/exercise/ex-dbp'); await tap('[data-act="merge-start"]'); await pg.wait_for_timeout(100)
         await run_merge('ex-bench', 'v-db')
         e = await L("window.__liftlog.S.wo.get('wdbp').entries[0]")
@@ -327,7 +329,7 @@ async def main():
           ex.variants.push({ id: 'v-hb', name: 'High bar', hidden: false, createdAt: now, updatedAt: now });
           const o = indexedDB.open('liftlog'); await new Promise(r => o.onsuccess = r); const t = o.result.transaction(['exercises'], 'readwrite');
           t.objectStore('exercises').put(ex); await new Promise(r => t.oncomplete = r); o.result.close(); })()""")
-        before = await L(SNAP)
+        await L("window.__liftlog.loadAll()"); before = await L(SNAP)
         await nav('#/exercise/ex-squat'); await pg.wait_for_timeout(100)
         check('"No variant" row shown when an exercise has both', await pg.locator('.var-row.novar').count() == 1)
         await pg.screenshot(path=f'{SHOTS}/10b-novariant-row.png', full_page=True)
@@ -353,7 +355,7 @@ async def main():
             entries: [{ id: 'ebdb', kind: 'lift', exerciseId: 'ex-bench', variantId: 'v-db', note: '', sets: [{ id: 'sbdb', weight: 65, reps: 10, types: [], rom: null, rpe: null, drops: [], myo: { target: null, minis: [] }, force: null }] }] };
           L.S.wo.set(w.id, w); const o = indexedDB.open('liftlog'); await new Promise(r => o.onsuccess = r); const t = o.result.transaction(['workouts'], 'readwrite');
           t.objectStore('workouts').put(w); await new Promise(r => t.oncomplete = r); o.result.close(); })()""")
-        before = await L(SNAP)
+        await L("window.__liftlog.loadAll()"); before = await L(SNAP)
         await nav('#/exercise/ex-bench'); await pg.wait_for_timeout(100)
         await pg.locator('[data-var="v-db"] [data-act="var-menu"]').click(); await sheet_btn('Merge into'); await pg.wait_for_timeout(100)
         await run_merge('ex-inc', 'v-inc-db')
@@ -411,11 +413,11 @@ async def main():
             man = json.loads(z.read('manifest.json')); flat = z.read('all_sets_flat.csv').decode()
             segs = z.read('segments.csv').decode()
         check('zip opens with standard tools, CRCs ok', bad is None)
-        check('zip has all tables', names == sorted(['manifest.json', 'exercises.csv', 'variants.csv', 'activities.csv', 'workouts.csv', 'entries.csv', 'sets.csv', 'segments.csv', 'merges.csv', 'all_sets_flat.csv', 'settings.json']), names)
-        check('manifest schema 2', man['schema_version'] == 2)
+        check('zip has all tables', names == sorted(['manifest.json', 'exercises.csv', 'variants.csv', 'activities.csv', 'workouts.csv', 'entries.csv', 'sets.csv', 'segments.csv', 'merges.csv', 'all_sets_flat.csv', 'settings.json', 'subvariants.csv', 'machines.csv', 'weighins.csv']), names)
+        check('manifest schema 3', man['schema_version'] == 3)
         check('segments include drop, myo and force', all(k in segs for k in [',drop,', ',myo,', ',force,']))
-        check('flat file has ID columns', flat.splitlines()[0].endswith('exercise_id,variant_id,entry_id,set_id,segment_id'))
-        state_before = await L("""(() => { const L = window.__liftlog; const s = (m) => [...m.values()].sort((a,b) => a.id.localeCompare(b.id));
+        check('flat file has ID columns', 'exercise_id,variant_id,entry_id,set_id,segment_id' in flat.splitlines()[0] and flat.splitlines()[0].endswith('subvariant_id,machine_id'))
+        await L("window.__liftlog.loadAll()"); state_before = await L("""(() => { const L = window.__liftlog; const s = (m) => [...m.values()].sort((a,b) => a.id.localeCompare(b.id));
           return JSON.stringify({ ex: s(L.S.ex), wo: s(L.S.wo), act: s(L.S.act), mg: s(L.S.merges) }); })()""")
         # wipe: fresh database
         await L("""(async () => { const o = indexedDB.open('liftlog'); await new Promise(r => o.onsuccess = r); const t = o.result.transaction(['exercises','workouts','activities','merges'], 'readwrite');

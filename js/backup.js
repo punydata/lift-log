@@ -1,7 +1,7 @@
 // Backup export (one zip of ID-linked CSV tables) and import (that zip, or a v0.5 flat CSV).
 import { makeZip, readZip } from './zip.js';
 import {
-  SCHEMA_VERSION, uid, isSafeId, nameKey, normalizeExercise, normalizeVariant, normalizeActivity, normalizeWorkout
+  SCHEMA_VERSION, uid, isSafeId, nameKey, normalizeExercise, normalizeVariant, normalizeActivity, normalizeWorkout, normalizeChild, normalizeWeighIn
 } from './model.js';
 
 export const MAX_ROWS = 200000;
@@ -55,15 +55,19 @@ const activeForce = (s) => (s.types.includes('Force Reps') && s.force && s.force
 const COLS = {
   exercises: ['exercise_id', 'name', 'hidden', 'created_at', 'updated_at', 'last_used'],
   variants: ['variant_id', 'exercise_id', 'name', 'hidden', 'created_at', 'updated_at'],
+  subvariants: ['subvariant_id', 'variant_id', 'exercise_id', 'name', 'hidden', 'created_at', 'updated_at'],
+  machines: ['machine_id', 'variant_id', 'exercise_id', 'name', 'hidden', 'created_at', 'updated_at'],
   activities: ['activity_id', 'name', 'hidden', 'created_at', 'updated_at'],
   workouts: ['workout_id', 'type', 'name', 'start_time', 'start_local', 'ended_at', 'created_at', 'updated_at'],
-  entries: ['entry_id', 'workout_id', 'position', 'kind', 'exercise_id', 'variant_id', 'activity_id', 'minutes', 'miles', 'calories', 'note'],
+  entries: ['entry_id', 'workout_id', 'position', 'kind', 'exercise_id', 'variant_id', 'subvariant_id', 'machine_id', 'activity_id', 'minutes', 'miles', 'calories', 'note'],
   sets: ['set_id', 'entry_id', 'workout_id', 'position', 'weight', 'reps', 'set_types', 'rom', 'rpe', 'myo_target'],
   segments: ['segment_id', 'set_id', 'entry_id', 'workout_id', 'segment_kind', 'segment_number', 'weight', 'reps'],
-  merges: ['merge_id', 'at', 'level', 'source_id', 'target_id', 'undone_at', 'detail_json']
+  merges: ['merge_id', 'at', 'level', 'source_id', 'target_id', 'undone_at', 'detail_json'],
+  weighins: ['weighin_id', 'date', 'weight_lb', 'created_at', 'updated_at']
 };
 const FLAT_COLS = ['workout_id', 'workout_date', 'workout_name', 'exercise', 'variant', 'set_number', 'segment_number', 'segment_kind',
-  'weight', 'reps', 'set_types', 'myo_target', 'rom', 'rpe', 'exercise_note', 'exercise_id', 'variant_id', 'entry_id', 'set_id', 'segment_id'];
+  'weight', 'reps', 'set_types', 'myo_target', 'rom', 'rpe', 'exercise_note', 'exercise_id', 'variant_id', 'entry_id', 'set_id', 'segment_id',
+  'subvariant', 'machine', 'subvariant_id', 'machine_id'];
 
 // state: { exercises, workouts, activities, merges, settings, prefs, appVersion }
 export function buildExportFiles(state, when = new Date()) {
@@ -72,7 +76,11 @@ export function buildExportFiles(state, when = new Date()) {
   const exById = new Map(state.exercises.map((x) => [x.id, x]));
   for (const x of state.exercises) {
     T.exercises.push({ exercise_id: x.id, name: x.name, hidden: x.hidden, created_at: x.createdAt, updated_at: x.updatedAt, last_used: x.lastUsed });
-    for (const v of x.variants) T.variants.push({ variant_id: v.id, exercise_id: x.id, name: v.name, hidden: v.hidden, created_at: v.createdAt, updated_at: v.updatedAt });
+    for (const v of x.variants) {
+      T.variants.push({ variant_id: v.id, exercise_id: x.id, name: v.name, hidden: v.hidden, created_at: v.createdAt, updated_at: v.updatedAt });
+      for (const c of v.subvariants || []) T.subvariants.push({ subvariant_id: c.id, variant_id: v.id, exercise_id: x.id, name: c.name, hidden: c.hidden, created_at: c.createdAt, updated_at: c.updatedAt });
+      for (const c of v.machines || []) T.machines.push({ machine_id: c.id, variant_id: v.id, exercise_id: x.id, name: c.name, hidden: c.hidden, created_at: c.createdAt, updated_at: c.updatedAt });
+    }
   }
   for (const a of state.activities) T.activities.push({ activity_id: a.id, name: a.name, hidden: a.hidden, created_at: a.createdAt, updated_at: a.updatedAt });
   const workouts = [...state.workouts].sort((a, b) => a.date.localeCompare(b.date));
@@ -83,11 +91,14 @@ export function buildExportFiles(state, when = new Date()) {
         T.entries.push({ entry_id: e.id, workout_id: w.id, position: ei + 1, kind: 'cardio', activity_id: e.activityId, minutes: e.minutes, miles: e.miles, calories: e.calories, note: e.note });
         return;
       }
-      T.entries.push({ entry_id: e.id, workout_id: w.id, position: ei + 1, kind: 'lift', exercise_id: e.exerciseId, variant_id: e.variantId, note: e.note });
+      T.entries.push({ entry_id: e.id, workout_id: w.id, position: ei + 1, kind: 'lift', exercise_id: e.exerciseId, variant_id: e.variantId, subvariant_id: e.subvariantId, machine_id: e.machineId, note: e.note });
       const ex = exById.get(e.exerciseId);
       const v = ex && e.variantId ? ex.variants.find((x) => x.id === e.variantId) : null;
+      const sv = v && e.subvariantId ? (v.subvariants || []).find((x) => x.id === e.subvariantId) : null;
+      const mc = v && e.machineId ? (v.machines || []).find((x) => x.id === e.machineId) : null;
       const fbase = { workout_id: w.id, workout_date: localStamp(w.date), workout_name: w.name, exercise: ex ? ex.name : '', variant: v ? v.name : '',
-        exercise_note: e.note, exercise_id: e.exerciseId, variant_id: e.variantId, entry_id: e.id };
+        exercise_note: e.note, exercise_id: e.exerciseId, variant_id: e.variantId, entry_id: e.id,
+        subvariant: sv ? sv.name : '', machine: mc ? mc.name : '', subvariant_id: e.subvariantId, machine_id: e.machineId };
       const sets = e.sets.filter((s) => s.weight !== null || s.reps !== null);
       if (!sets.length && e.note) flat.push(fbase);
       sets.forEach((s, si) => {
@@ -111,11 +122,14 @@ export function buildExportFiles(state, when = new Date()) {
     const { id, at, level, sourceId, targetId, undoneAt, ...detail } = m;
     T.merges.push({ merge_id: id, at, level, source_id: sourceId, target_id: targetId, undone_at: undoneAt, detail_json: JSON.stringify(detail) });
   }
+  for (const x of [...(state.weighins || [])].sort((a, b) => a.date.localeCompare(b.date))) {
+    T.weighins.push({ weighin_id: x.id, date: x.date, weight_lb: x.weight, created_at: x.createdAt, updated_at: x.updatedAt });
+  }
   const counts = Object.fromEntries(Object.entries(T).map(([k, rows]) => [k, rows.length]));
   const manifest = {
     app: 'Lift Log', app_version: state.appVersion, schema_version: SCHEMA_VERSION, exported_at: when.toISOString(),
     files: Object.keys(COLS).map((k) => k + '.csv').concat(['all_sets_flat.csv', 'settings.json']), row_counts: counts,
-    notes: 'Tables join on their *_id columns. segments.csv has one row per base set, drop, myo-rep mini-set and forced-reps segment. all_sets_flat.csv is the same set data in one spreadsheet-friendly table.'
+    notes: 'Tables join on their *_id columns. subvariants and machines belong to a variant. segments.csv has one row per base set, drop, myo-rep mini-set and forced-reps segment. all_sets_flat.csv is the same set data in one spreadsheet-friendly table.'
   };
   const files = [{ name: 'manifest.json', data: JSON.stringify(manifest, null, 2) }];
   for (const k of Object.keys(COLS)) files.push({ name: k + '.csv', data: toCsv(COLS[k], T[k]) });
@@ -156,6 +170,16 @@ export function fromZipFiles(files) {
     if (!x) throw new Error(`${where} points to an exercise that isn't in the backup.`);
     x.variants.push(normalizeVariant({ id: need(r.variant_id, where), name: r.name, hidden: bool(r.hidden), createdAt: iso(r.created_at), updatedAt: iso(r.updated_at) }));
   });
+  const varIndex = new Map();
+  for (const x of ex.values()) for (const v of x.variants) varIndex.set(v.id, v);
+  for (const [tbl, key, col] of [['subvariants', 'subvariants', 'subvariant_id'], ['machines', 'machines', 'machine_id']]) {
+    table(tbl).forEach((r, i) => {
+      const where = `${tbl}.csv row ${i + 2}`;
+      const v = varIndex.get(need(r.variant_id, where));
+      if (!v) throw new Error(`${where} points to a variant that isn't in the backup.`);
+      v[key].push(normalizeChild({ id: need(r[col], where), name: r.name, hidden: bool(r.hidden), createdAt: iso(r.created_at), updatedAt: iso(r.updated_at) }));
+    });
+  }
   const activities = table('activities').map((r, i) => normalizeActivity({ id: need(r.activity_id, `activities.csv row ${i + 2}`), name: r.name, hidden: bool(r.hidden), createdAt: iso(r.created_at), updatedAt: iso(r.updated_at) }));
   const wo = new Map();
   table('workouts').forEach((r, i) => {
@@ -170,7 +194,8 @@ export function fromZipFiles(files) {
     if (!w) throw new Error(`${where} points to a workout that isn't in the backup.`);
     const e = r.kind === 'cardio'
       ? { id: need(r.entry_id, where), kind: 'cardio', activityId: optId(r.activity_id, where), minutes: int(r.minutes), miles: num(r.miles), calories: int(r.calories), note: r.note, _pos: int(r.position) }
-      : { id: need(r.entry_id, where), kind: 'lift', exerciseId: optId(r.exercise_id, where), variantId: optId(r.variant_id, where), note: r.note, sets: [], _pos: int(r.position) };
+      : { id: need(r.entry_id, where), kind: 'lift', exerciseId: optId(r.exercise_id, where), variantId: optId(r.variant_id, where),
+        subvariantId: optId(r.subvariant_id, where), machineId: optId(r.machine_id, where), note: r.note, sets: [], _pos: int(r.position) };
     w.entries.push(e); entries.set(e.id, e);
   });
   const sets = new Map();
@@ -203,9 +228,14 @@ export function fromZipFiles(files) {
     try { detail = r.detail_json ? JSON.parse(r.detail_json) : {}; } catch (e) { /* keep empty */ }
     return { ...detail, id: need(r.merge_id, `merges.csv row ${i + 2}`), at: iso(r.at), level: r.level, sourceId: r.source_id, targetId: r.target_id, undoneAt: iso(r.undone_at) };
   });
+  const weighins = table('weighins').map((r, i) => {
+    const where = `weighins.csv row ${i + 2}`;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(r.date || '')) throw new Error(`${where} has an invalid date.`);
+    return normalizeWeighIn({ id: need(r.weighin_id, where), date: r.date, weight: num(r.weight_lb), createdAt: iso(r.created_at), updatedAt: iso(r.updated_at) });
+  });
   let settings = null, prefs = null;
   if (files['settings.json']) { try { const s = JSON.parse(text('settings.json')); settings = s.settings || null; prefs = s.prefs || null; } catch (e) { /* ignore */ } }
-  return { format: 'zip', exportedAt: manifest.exported_at, exercises: [...ex.values()], activities, workouts, merges, settings, prefs };
+  return { format: 'zip', exportedAt: manifest.exported_at, exercises: [...ex.values()], activities, workouts, merges, weighins, settings, prefs };
 }
 
 // v0.5.x flat CSV (names only, no IDs except workout_id). Matches exercises/variants by name.
@@ -257,7 +287,7 @@ export function fromLegacyCsv(text, local) {
   for (const w of workouts.values()) w.entries.forEach((e) => delete e._sets);
   return {
     format: 'csv', exercises: [...exByKey.values()].filter((x) => touched.has(x.id)),
-    activities: [], workouts: [...workouts.values()].map(normalizeWorkout), merges: [], settings: null, prefs: null, skippedRows: skipped
+    activities: [], workouts: [...workouts.values()].map(normalizeWorkout), merges: [], weighins: [], settings: null, prefs: null, skippedRows: skipped
   };
 }
 
@@ -275,15 +305,21 @@ export function planImport(local, incoming) {
   const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
   const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
   const ops = [];
-  const summary = { exercises: { new: 0, updated: 0, unchanged: 0 }, activities: { new: 0, updated: 0, unchanged: 0 }, workouts: { new: 0, updated: 0, unchanged: 0 } };
+  const summary = { exercises: { new: 0, updated: 0, unchanged: 0 }, activities: { new: 0, updated: 0, unchanged: 0 }, workouts: { new: 0, updated: 0, unchanged: 0 }, weighins: { new: 0, updated: 0, unchanged: 0 } };
   const tally = (kind, cur, next) => { if (!cur) summary[kind].new++; else if (same(cur, next)) summary[kind].unchanged++; else summary[kind].updated++; };
   const exLocal = new Map(local.exercises.map((x) => [x.id, x]));
   for (const inc of incoming.exercises) {
     const cur = exLocal.get(inc.id);
     let next = inc;
-    if (cur) { // keep variants that only exist on the phone
+    if (cur) { // keep variants (and subvariants/machines) that only exist on the phone
       const ids = new Set(inc.variants.map((v) => v.id));
-      next = { ...inc, variants: [...inc.variants, ...cur.variants.filter((v) => !ids.has(v.id))] };
+      const keepKids = (iv) => {
+        const cv = cur.variants.find((v) => v.id === iv.id);
+        if (!cv) return iv;
+        const add = (key) => { const have = new Set((iv[key] || []).map((c) => c.id)); return [...(iv[key] || []), ...(cv[key] || []).filter((c) => !have.has(c.id))]; };
+        return { ...iv, subvariants: add('subvariants'), machines: add('machines') };
+      };
+      next = { ...inc, variants: [...inc.variants.map(keepKids), ...cur.variants.filter((v) => !ids.has(v.id))] };
     }
     tally('exercises', cur, next);
     if (!cur || !same(cur, next)) ops.push({ store: 'exercises', put: next });
@@ -292,6 +328,14 @@ export function planImport(local, incoming) {
   for (const inc of incoming.activities) { const cur = actLocal.get(inc.id); tally('activities', cur, inc); if (!cur || !same(cur, inc)) ops.push({ store: 'activities', put: inc }); }
   const woLocal = new Map(local.workouts.map((x) => [x.id, x]));
   for (const inc of incoming.workouts) { const cur = woLocal.get(inc.id); tally('workouts', cur, inc); if (!cur || !same(cur, inc)) ops.push({ store: 'workouts', put: inc }); }
+  // weigh-ins: one per date, so a same-date weigh-in updates the phone's record (keeping its ID)
+  const wiByDate = new Map((local.weighins || []).map((x) => [x.date, x]));
+  for (const inc of incoming.weighins || []) {
+    const cur = wiByDate.get(inc.date);
+    const next = cur ? { ...cur, weight: inc.weight, updatedAt: inc.updatedAt } : inc;
+    if (!cur) summary.weighins.new++; else if (cur.weight === inc.weight) summary.weighins.unchanged++; else summary.weighins.updated++;
+    if (!cur || cur.weight !== inc.weight) ops.push({ store: 'weighins', put: next });
+  }
   const mLocal = new Set(local.merges.map((m) => m.id));
   for (const m of incoming.merges) if (!mLocal.has(m.id)) ops.push({ store: 'merges', put: m });
   // possible duplicates: different IDs, same name
