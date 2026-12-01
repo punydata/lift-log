@@ -8,7 +8,7 @@ import { buildExportZip, readImportFile, planImport } from './backup.js';
 // ============================================================
 const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map(), wi: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.7.0-dev.1';
+const APP_VERSION = 'v0.7.0';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
@@ -120,6 +120,31 @@ function applyTheme(id) {
 }
 
 // ============================================================
+// Unsaved entries: boxes that only count once you press Add/Save are marked data-pending.
+// Leaving the screen (or closing a pop-up) with something typed there asks first.
+// Workouts save as you type, so they never trigger this.
+// ============================================================
+function pendingEntry(root) {
+  return [...root.querySelectorAll('[data-pending]')].find((el) => el.value.trim() && el.value.trim() !== (el.defaultValue || '').trim()) || null;
+}
+// Redrawing the same screen keeps whatever was typed in those boxes.
+function keepPending(render) {
+  const hash = location.hash;
+  const vals = [...app.querySelectorAll('[data-pending][id]')].map((el) => [el.id, el.value]);
+  render();
+  if (location.hash !== hash) return;
+  for (const [id, v] of vals) { const el = document.getElementById(id); if (el && !el.value) el.value = v; }
+}
+async function okToLeave() {
+  const el = pendingEntry(app);
+  if (!el) return true;
+  const leave = await choiceSheet('Leave without saving?', `You typed “${esc(el.value.trim())}” but didn't add it yet.`,
+    [{ label: 'Stay and finish it', value: false, kind: 'primary' }, { label: 'Leave without it', value: true, kind: 'danger' }]);
+  if (!leave) { el.focus(); return false; }
+  return true;
+}
+
+// ============================================================
 // Sheets (popups from the bottom of the screen)
 // ============================================================
 let sheetClose = null;
@@ -130,7 +155,22 @@ function openSheet(html, onClick, onInput, onDismiss, opts = {}) {
   back.innerHTML = `<div class="sheet" role="dialog">${html}</div>`;
   document.body.appendChild(back);
   back.addEventListener('click', (e) => {
-    if (e.target === back) { closeSheet(); if (onDismiss) onDismiss(); return; }
+    if (e.target.closest('[data-discard]')) {
+      const d = e.target.closest('[data-discard]').dataset.discard;
+      back.querySelector('.discard-bar').remove();
+      if (d === 'yes') { closeSheet(); if (onDismiss) onDismiss(); }
+      return;
+    }
+    if (e.target === back) {
+      const p = pendingEntry(back);
+      if (p && !back.querySelector('.discard-bar')) { // typed something but didn't save: ask in place
+        back.firstElementChild.insertAdjacentHTML('beforeend', `<div class="discard-bar"><span>Discard “${esc(p.value.trim())}”?</span>
+          <button data-discard="no">Keep editing</button><button class="danger" data-discard="yes">Discard</button></div>`);
+        return;
+      }
+      if (p) return;
+      closeSheet(); if (onDismiss) onDismiss(); return;
+    }
     const nav = e.target.closest('[data-nav]');
     if (nav) { closeSheet(); go(nav.dataset.nav); return; }
     if (onClick) onClick(e, back.firstElementChild);
@@ -152,7 +192,7 @@ function choiceSheet(title, body, buttons) {
 // A one-field text prompt. Resolves the trimmed text, or null if cancelled.
 function inputSheet(title, value = '', placeholder = '') {
   return new Promise((resolve) => {
-    const sh = openSheet(`<h3>${esc(title)}</h3><input id="sheet-input" value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off" autocapitalize="words">
+    const sh = openSheet(`<h3>${esc(title)}</h3><input id="sheet-input" data-pending value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off" autocapitalize="words">
       <div class="actions"><button data-a="no">Cancel</button><button class="primary" data-a="ok">Save</button></div>`,
     (e) => { const a = e.target.closest('[data-a]'); if (!a) return; const v = sh.querySelector('#sheet-input').value.trim(); closeSheet(); resolve(a.dataset.a === 'ok' && v ? v : null); },
     null, () => resolve(null), { top: true });
@@ -348,11 +388,12 @@ function weighCard() {
   const t = weighByDate(todayKey());
   if (t) return `<button class="weigh-done" data-act="weigh-open"><span class="grow">Weigh-in · <b>${fmtNum(t.weight)} lb</b> today ✓</span><span class="chev">›</span></button>`;
   return `<section class="card weigh-card"><div class="weigh-title"><b>Weigh in</b><span class="faint small">You haven't weighed in today</span></div>
-    <div class="weigh-row"><input id="hw-w" class="num" inputmode="decimal" placeholder="lb" autocomplete="off" aria-label="Weight in lb">
+    <div class="weigh-row"><input id="hw-w" data-pending class="num" inputmode="decimal" placeholder="lb" autocomplete="off" aria-label="Weight in lb">
       <input id="hw-d" type="date" value="${todayKey()}" max="${todayKey()}" aria-label="Date">
       <button class="primary" data-act="weigh-save">Save</button></div><div id="hw-err" class="err small"></div></section>`;
 }
-function renderHome() {
+function renderHome() { keepPending(() => renderHomeNow()); }
+function renderHomeNow() {
   const cur = inProgress();
   const scrollYear = META.calView === 'year';
   app.innerHTML = `
@@ -929,7 +970,7 @@ function drawChildStep(sheet, ex, v, step) {
     <p class="muted small" style="margin:-6px 0 12px">${isSub ? 'Which subvariant?' : 'Which machine?'}</p>
     <div class="variant-grid">${kids.map((c) => `<button data-cpick="${esc(c.id)}">${esc(c.name)}</button>`).join('')}
       <button data-cpick="" class="ghost-outline">${isSub ? 'None' : 'Not specified'}</button></div>
-    <div class="row" style="margin-top:10px"><input id="newchild" class="grow" placeholder="${isSub ? 'New subvariant (e.g. Close-Grip)' : 'New machine (e.g. Hammer Strength)'}" autocomplete="off" autocapitalize="words"><button data-newchild="1">Add</button></div>
+    <div class="row" style="margin-top:10px"><input id="newchild" data-pending class="grow" placeholder="${isSub ? 'New subvariant (e.g. Close-Grip)' : 'New machine (e.g. Hammer Strength)'}" autocomplete="off" autocapitalize="words"><button data-newchild="1">Add</button></div>
     <div class="actions"><button data-back="1">‹ Back</button></div>`;
 }
 
@@ -939,7 +980,7 @@ function drawVariantStep(sheet, ex, isNew) {
   sheet.innerHTML = `<h3>${esc(ex.name)}</h3>
     <p class="muted small" style="margin:-6px 0 12px">${isNew ? 'Added to your library. Pick a variant, add one, or skip.' : 'Which variant?'}</p>
     <div class="variant-grid">${vs.map((v) => `<button data-vpick="${esc(v.id)}">${esc(v.name)}</button>`).join('')}</div>
-    <div class="row" style="margin-top:10px"><input id="newvar" class="grow" placeholder="New variant (e.g. Dumbbell)" autocomplete="off" autocapitalize="words"><button data-newvar="1">Add</button></div>
+    <div class="row" style="margin-top:10px"><input id="newvar" data-pending class="grow" placeholder="New variant (e.g. Dumbbell)" autocomplete="off" autocapitalize="words"><button data-newvar="1">Add</button></div>
     <div class="actions">${isNew ? '<button data-vpick="">No variant</button>' : '<button data-back="1">‹ Back</button>'}</div>`;
 }
 
@@ -981,7 +1022,8 @@ function actUsage(actId) {
   return n;
 }
 
-function renderLibrary() {
+function renderLibrary() { keepPending(() => renderLibraryNow()); }
+function renderLibraryNow() {
   const tab = META.libTab === 'activities' ? 'activities' : 'exercises';
   const isAct = tab === 'activities';
   const all = (isAct ? [...S.act.values()] : [...S.ex.values()]).sort(byName);
@@ -998,7 +1040,7 @@ function renderLibrary() {
       <button data-act="lib-tab" data-tab="exercises" class="${!isAct ? 'on' : ''}">Exercises</button>
       <button data-act="lib-tab" data-tab="activities" class="${isAct ? 'on' : ''}">Cardio activities</button>
     </div>
-    <div class="row" style="margin-bottom:12px"><input id="new-ex" class="grow" placeholder="${isAct ? 'New activity (e.g. Run)' : 'New exercise name'}" autocomplete="off" autocapitalize="words"><button class="primary" data-act="lib-add">Add</button></div>
+    <div class="row" style="margin-bottom:12px"><input id="new-ex" data-pending class="grow" placeholder="${isAct ? 'New activity (e.g. Run)' : 'New exercise name'}" autocomplete="off" autocapitalize="words"><button class="primary" data-act="lib-add">Add</button></div>
     ${active.length ? active.map(item).join('') : `<div class="empty">${isAct ? 'No cardio activities yet. Add one above, or while logging cardio.' : 'Your library is empty. Add your first exercise above, or add exercises on the fly while logging a workout.'}</div>`}
     ${hidden.length ? `<div class="section-label">Hidden</div>${hidden.map(item).join('')}` : ''}
   </main>`;
@@ -1031,7 +1073,8 @@ function undoCard(kind, id) {
 }
 
 let curExId = null;
-function renderExerciseEdit(id) {
+function renderExerciseEdit(id) { keepPending(() => renderExerciseEditNow(id)); }
+function renderExerciseEditNow(id) {
   curExId = id;
   const ex = S.ex.get(id);
   const uses = usage(ex.id);
@@ -1052,7 +1095,7 @@ function renderExerciseEdit(id) {
     <button data-act="novar-menu" aria-label="No-variant options">⋯</button></div>` : '';
   const variantsCard = !SETTINGS.variant ? '' : `<div class="card"><div class="card-title">Variants</div>
       ${live.map(vrow).join('') || '<div class="faint small" style="margin-bottom:8px">No variants yet.</div>'}${noVarRow}
-      <div class="row"><input id="new-var" class="grow" placeholder="Add variant (e.g. Barbell)" autocomplete="off" autocapitalize="words"><button data-act="var-add">Add</button></div>
+      <div class="row"><input id="new-var" data-pending class="grow" placeholder="Add variant (e.g. Barbell)" autocomplete="off" autocapitalize="words"><button data-act="var-add">Add</button></div>
       ${hid.length ? `<div class="section-label">Hidden variants</div>${hid.map(vrow).join('')}` : ''}
     </div>`;
   const others = [...S.ex.values()].filter((x) => x.id !== ex.id).length;
@@ -1080,6 +1123,7 @@ async function onExerciseAction(act, el) {
     if (r.action === 'cancel') return;
     if (r.action === 'use') r.item.hidden = false;
     else ex.variants.push({ id: db.uid(), name, hidden: false, createdAt: nowIso(), updatedAt: nowIso(), subvariants: [], machines: [] });
+    input.value = '';
     await saveExercise(ex); renderExerciseEdit(ex.id);
     document.getElementById('new-var').focus();
   } else if (act === 'var-menu') {
@@ -1783,7 +1827,7 @@ function showTrendInfo() {
 function openWeighSheet(existing, presetDate) {
   const date = existing ? existing.date : presetDate || todayKey();
   const sheet = openSheet(`<h3>${existing ? 'Edit weigh-in' : 'Add weigh-in'}</h3>
-    <div class="weigh-row"><label>Weight<input id="ws-w" class="num" inputmode="decimal" value="${existing ? fmtNum(existing.weight) : ''}" placeholder="lb" autocomplete="off"></label>
+    <div class="weigh-row"><label>Weight<input id="ws-w" data-pending class="num" inputmode="decimal" value="${existing ? fmtNum(existing.weight) : ''}" placeholder="lb" autocomplete="off"></label>
       <label>Date<input id="ws-d" type="date" value="${date}" max="${todayKey()}"></label></div>
     <div id="ws-err" class="err small"></div>
     <div class="actions">${existing ? '<button class="danger" data-a="del">Delete</button>' : '<button data-a="cancel">Cancel</button>'}<button class="primary" data-a="save">Save</button></div>`,
@@ -1937,7 +1981,7 @@ async function importFromFile(file) {
 // ============================================================
 app.addEventListener('click', async (e) => {
   const nav = e.target.closest('[data-nav]');
-  if (nav) { go(nav.dataset.nav); return; }
+  if (nav) { if (await okToLeave()) go(nav.dataset.nav); return; }
   const day = e.target.closest('[data-day]');
   if (day && !day.disabled) { openDaySheet(day.dataset.day); return; }
   const a = e.target.closest('[data-act]');
@@ -1955,7 +1999,7 @@ app.addEventListener('click', async (e) => {
   // preference taps: update the screen first, then save in the background
   if (act === 'cal-view') { META.calView = a.dataset.view; calOffset = 0; renderHome(); return saveMeta(); }
   if (act === 'streak') { META.calView = 'year'; calOffset = 0; renderHome(); window.scrollTo(0, 0); return saveMeta(); }
-  if (act === 'lib-tab') { META.libTab = a.dataset.tab; renderLibrary(); return saveMeta(); }
+  if (act === 'lib-tab') { if (!(await okToLeave())) return; document.getElementById('new-ex').value = ''; META.libTab = a.dataset.tab; renderLibrary(); return saveMeta(); }
   if (act === 'lib-add') return libraryAdd();
   if (act === 'export') { const m = await exportBackup(); if (onView('#/settings')) renderSettings(m); return; }
   if (act === 'import') return document.getElementById('import-file').click();
@@ -2053,5 +2097,5 @@ boot().catch((err) => { app.innerHTML = `<div class="empty">Something went wrong
 // for automated testing
 window.__liftlog = {
   S, get SETTINGS() { return SETTINGS; }, get META() { return META; }, progressPoints, repPRs, doMerge, undoMerge, loadAll,
-  backupState, vetName, route, APP_VERSION, saveWeighIn, entryKey, keyName
+  backupState, vetName, route, APP_VERSION, saveWeighIn, entryKey, keyName, pendingEntry
 };

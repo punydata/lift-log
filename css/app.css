@@ -324,3 +324,6 @@ input.missing { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger)
 .weigh-done { display: flex; align-items: center; width: 100%; text-align: left; margin: 0 0 12px; padding: 10px 14px; background: var(--card); border-radius: var(--radius); }
 .err { color: var(--danger); min-height: 1em; margin-top: 4px; }
 .err:empty { display: none; }
+.discard-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; padding: 10px; border-radius: 10px; background: var(--card2); font-size: 14px; }
+.discard-bar span { flex: 1 1 100%; }
+.discard-bar button { flex: 1; }
