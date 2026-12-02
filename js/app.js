@@ -8,7 +8,7 @@ import { buildExportZip, readImportFile, planImport } from './backup.js';
 // ============================================================
 const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map(), wi: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.7.3';
+const APP_VERSION = 'v0.8.0';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
@@ -40,7 +40,7 @@ const ADVANCED_LABELS = [
 ];
 let SETTINGS = { ...DEFAULT_SETTINGS };
 let META = { lastBackup: null, progressKey: null, chartMode: 'heaviest', theme: 'chalk', weekStart: 'mon', showStreak: true, calView: 'month', libTab: 'exercises',
-  progTab: 'lifts', wRange: '3m', wLines: { actual: true, trend: true } };
+  progTab: 'lifts', wRange: '3m', wLines: { actual: true, trend: true }, plaqueOn: true, plaqueSeen: false };
 async function saveSettings() { await db.put('meta', { key: 'settings', value: SETTINGS }); }
 async function saveMeta() { await db.put('meta', { key: 'meta', value: META }); }
 
@@ -102,6 +102,42 @@ const isWarmup = (set) => set.types.includes('Warmup');
 const isBlank = (set) => set.weight === null && set.reps === null;
 function sortedWorkouts() { return [...S.wo.values()].sort((a, b) => b.date.localeCompare(a.date)); }
 function inProgress() { return sortedWorkouts().find((w) => !w.endedAt); }
+
+// ============================================================
+// Hidden unlock: the golden plaque. Not mentioned anywhere until it's earned.
+// Earned while every rep in history adds up to 1,000,000 lb or more (weight × reps, including warmups,
+// drops, myo-rep mini-sets and forced reps) in finished workouts. Worked out from the data each time, never stored, so
+// deleting or fixing sets can take it away again.
+// ============================================================
+const PLAQUE_LB = 1000000;
+function liftedTotal() {
+  let t = 0;
+  const add = (w, r) => { if (w > 0 && r > 0) t += w * r; };
+  for (const w of S.wo.values()) for (const e of w.entries) {
+    if (!w.endedAt || !isLift(e)) continue; // finished workouts only, so the reveal lands when you tap Finish
+    for (const s of e.sets) {
+      add(s.weight, s.reps);
+      (s.drops || []).forEach((d) => add(d.weight, d.reps));
+      ((s.myo && s.myo.minis) || []).forEach((m) => add(s.weight, m.reps));
+      if (s.force) add(s.weight, s.force.reps);
+    }
+  }
+  return t;
+}
+const plaqueUnlocked = () => liftedTotal() >= PLAQUE_LB;
+const plaqueOn = () => META.plaqueOn !== false && META.plaqueSeen && plaqueUnlocked();
+const plaqueTitle = (tag = 'h1') => `<${tag} class="gold-head"><span class="plaque"><span class="metal">Lift Log</span></span></${tag}>`;
+// Shows the one-time reveal when the plaque is newly earned. If it's lost again, the reveal resets.
+async function checkPlaque() {
+  const on = plaqueUnlocked();
+  if (!on && META.plaqueSeen) { META.plaqueSeen = false; await saveMeta(); return; }
+  if (!on || META.plaqueSeen) return;
+  META.plaqueSeen = true; META.plaqueOn = true; await saveMeta();
+  if (['', '#', '#/'].includes(location.hash)) renderHome();
+  await choiceSheet('Golden plaque unlocked', `<span class="plaque-reveal">${plaqueTitle('span')}</span>
+    You've lifted ${Math.round(liftedTotal()).toLocaleString()} lb in total. Every rep counts.<br>It's on your home screen now. You can turn it off in Settings.`,
+  [{ label: 'Nice', value: true, kind: 'primary' }]);
+}
 
 const touch = (o) => { o.updatedAt = nowIso(); return o; };
 const saveWorkout = (w) => db.put('workouts', touch(w));
@@ -397,7 +433,7 @@ function renderHomeNow() {
   const cur = inProgress();
   const scrollYear = META.calView === 'year';
   app.innerHTML = `
-    <div class="home-head"><h1>Lift Log</h1><span>${esc(new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }))}</span></div>
+    <div class="home-head${plaqueOn() ? ' gold' : ''}">${plaqueOn() ? plaqueTitle() : '<h1>Lift Log</h1>'}<span>${esc(new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }))}</span></div>
     <main class="home">
       ${renderCalendar()}
       ${streakBadge()}
@@ -828,7 +864,10 @@ async function finishWorkout(w) {
   w.entries = w.entries.filter((e) => (isLift(e) ? e.sets.length || e.note : !blankCardio(e)));
   w.endedAt = nowIso();
   await saveWorkout(w);
+  const moved = location.hash === '#/workouts' ? null : new Promise((r) => { window.addEventListener('hashchange', r, { once: true }); setTimeout(r, 500); });
   go('#/workouts');
+  if (moved) await moved; // the route change closes pop-ups, so wait for it before any reveal
+  await checkPlaque();
 }
 
 // ============================================================
@@ -1974,6 +2013,11 @@ function renderSettings(msg) {
   app.innerHTML = topbar('Settings', '#/', 'Home') + `<main>
     <div class="section-label">Theme</div>
     <div class="swatches">${THEMES.map(swatch).join('')}</div>
+    ${plaqueUnlocked() && META.plaqueSeen ? `<div class="section-label">Unlocked</div>
+    <div class="card">
+      <label class="toggle-row"><span class="grow"><span class="t-label">Golden plaque</span><span class="t-hint">Earned by lifting ${PLAQUE_LB.toLocaleString()} lb in total (weight × reps, every rep). Your total: ${Math.round(liftedTotal()).toLocaleString()} lb. It stays while your history adds up to that.</span></span>
+        <input type="checkbox" class="switch" data-pref="plaqueOn"${META.plaqueOn !== false ? ' checked' : ''}></label>
+    </div>` : ''}
     <div class="section-label">Calendar</div>
     <div class="card">
       <div class="toggle-row"><span class="grow"><span class="t-label">Week starts on</span></span>
@@ -2064,6 +2108,7 @@ async function importFromFile(file) {
   if (!go2) return;
   await db.batch(plan.ops);
   await loadAll();
+  checkPlaque().catch(() => {});
   if (onView('#/settings')) renderSettings(`Imported: ${s.workouts.new} new and ${s.workouts.updated} updated workouts.`);
 }
 
@@ -2177,6 +2222,7 @@ async function boot() {
   await loadAll();
   applyTheme(META.theme);
   route();
+  checkPlaque().catch(() => {});
   db.requestPersistence();
   try { indexedDB.deleteDatabase('liftlog-test'); localStorage.removeItem('liftlog-test-checks'); } catch (e) { /* ignore */ }
   if ('serviceWorker' in navigator) {
@@ -2193,5 +2239,5 @@ boot().catch((err) => { app.innerHTML = `<div class="empty">Something went wrong
 // for automated testing
 window.__liftlog = {
   S, get SETTINGS() { return SETTINGS; }, get META() { return META; }, progressPoints, repPRs, doMerge, undoMerge, loadAll,
-  backupState, vetName, route, APP_VERSION, saveWeighIn, entryKey, keyName, pendingEntry
+  backupState, vetName, route, APP_VERSION, liftedTotal, plaqueUnlocked, checkPlaque, saveWeighIn, entryKey, keyName, pendingEntry
 };

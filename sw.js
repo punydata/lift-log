@@ -2,7 +2,7 @@
 // Bump VERSION whenever app files change so phones pick up the update.
 importScripts('./js/env.js');
 const ENV = self.LIFTLOG_ENV;
-const VERSION = 'v0.7.3';
+const VERSION = 'v0.8.0';
 const CACHE = ENV.CACHE_PREFIX + VERSION;
 const FILES = [
   './',

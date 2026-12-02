@@ -54,7 +54,7 @@ async def main():
         up = await L("""(async () => { const o = indexedDB.open('liftlog'); await new Promise(r => o.onsuccess = r); const d = o.result;
           const r = { ver: d.version, stores: [...d.objectStoreNames] }; d.close();
           const L = window.__liftlog; r.app = L.APP_VERSION; r.v = L.S.ex.get('ex-b').variants[0]; r.e = L.S.wo.get('w1').entries[0]; r.n = L.S.wo.size; return r; })()""")
-        check('now running v0.7', up['app'].startswith('v0.7'), up['app'])
+        check('now running v0.7 or later', up['app'] >= 'v0.7', up['app'])
         check('database upgraded 2 → 3 with a weigh-ins store', up['ver'] == 3 and 'weighins' in up['stores'], up)
         check('variants gained empty subvariant/machine lists', up['v']['subvariants'] == [] and up['v']['machines'] == [])
         check('entries gained empty subvariant/machine fields, data intact', up['e']['subvariantId'] is None and up['e']['machineId'] is None and up['e']['sets'][0]['weight'] == 185 and up['n'] == 1)
