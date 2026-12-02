@@ -8,7 +8,7 @@ import { buildExportZip, readImportFile, planImport } from './backup.js';
 // ============================================================
 const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map(), wi: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.8.0';
+const APP_VERSION = 'v0.8.1';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
@@ -110,11 +110,14 @@ function inProgress() { return sortedWorkouts().find((w) => !w.endedAt); }
 // deleting or fixing sets can take it away again.
 // ============================================================
 const PLAQUE_LB = 1000000;
-function liftedTotal() {
-  let t = 0;
-  const add = (w, r) => { if (w > 0 && r > 0) t += w * r; };
-  for (const w of S.wo.values()) for (const e of w.entries) {
-    if (!w.endedAt || !isLift(e)) continue; // finished workouts only, so the reveal lands when you tap Finish
+// Every weighted piece of every lift set in finished workouts, oldest workout first: [weight, reps].
+function liftPieces() {
+  const out = [];
+  const add = (w, r) => { if (w > 0 && r > 0) out.push([w, r]); };
+  const done = [...S.wo.values()].filter((w) => w.endedAt) // finished workouts only, so the reveal lands when you tap Finish
+    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
+  for (const w of done) for (const e of w.entries) {
+    if (!isLift(e)) continue;
     for (const s of e.sets) {
       add(s.weight, s.reps);
       (s.drops || []).forEach((d) => add(d.weight, d.reps));
@@ -122,7 +125,19 @@ function liftedTotal() {
       if (s.force) add(s.weight, s.force.reps);
     }
   }
-  return t;
+  return out;
+}
+function liftedTotal() { return liftPieces().reduce((t, [w, r]) => t + w * r, 0); }
+// How many reps it took to reach 1,000,000 lb, counting rep by rep in the order they were lifted
+// (the set that crosses the line counts only up to the rep that crossed it). Weighted reps only.
+function repsToPlaque() {
+  let t = 0, reps = 0;
+  for (const [w, r] of liftPieces()) {
+    const left = PLAQUE_LB - t;
+    if (w * r >= left) return reps + Math.ceil(left / w);
+    t += w * r; reps += r;
+  }
+  return null;
 }
 const plaqueUnlocked = () => liftedTotal() >= PLAQUE_LB;
 const plaqueOn = () => META.plaqueOn !== false && META.plaqueSeen && plaqueUnlocked();
@@ -135,7 +150,8 @@ async function checkPlaque() {
   META.plaqueSeen = true; META.plaqueOn = true; await saveMeta();
   if (['', '#', '#/'].includes(location.hash)) renderHome();
   await choiceSheet('Golden plaque unlocked', `<span class="plaque-reveal">${plaqueTitle('span')}</span>
-    You've lifted ${Math.round(liftedTotal()).toLocaleString()} lb in total. Every rep counts.<br>It's on your home screen now. You can turn it off in Settings.`,
+    You've lifted 1,000,000 lb across ${(repsToPlaque() || 0).toLocaleString()} reps. You're an animal.
+    <em class="reveal-note">It's on your home screen now. You can turn it off in Settings.</em>`,
   [{ label: 'Nice', value: true, kind: 'primary' }]);
 }
 
@@ -2239,5 +2255,5 @@ boot().catch((err) => { app.innerHTML = `<div class="empty">Something went wrong
 // for automated testing
 window.__liftlog = {
   S, get SETTINGS() { return SETTINGS; }, get META() { return META; }, progressPoints, repPRs, doMerge, undoMerge, loadAll,
-  backupState, vetName, route, APP_VERSION, liftedTotal, plaqueUnlocked, checkPlaque, saveWeighIn, entryKey, keyName, pendingEntry
+  backupState, vetName, route, APP_VERSION, liftedTotal, repsToPlaque, plaqueUnlocked, checkPlaque, saveWeighIn, entryKey, keyName, pendingEntry
 };

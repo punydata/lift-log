@@ -1,4 +1,4 @@
-# v0.8.0: the golden plaque, a hidden unlock. On while every rep in history adds up to 1,000,000 lb
+# v0.8.0/v0.8.1: the golden plaque, a hidden unlock. On while every rep in history adds up to 1,000,000 lb
 # (weight × reps: warmups, drops, myo-rep mini-sets and forced reps all count); off again if it drops below.
 import asyncio, functools, http.server, threading, shutil, os, json
 from playwright.async_api import async_playwright
@@ -41,7 +41,7 @@ async def main():
               const t = d.transaction([s], 'readwrite'); recs.forEach(e => t.objectStore(s).put(e)); await new Promise(r => t.oncomplete = r); d.close(); })""" + f"({json.dumps([store, recs])})")
         sheet_title = lambda: L("(() => { const h = document.querySelector('.sheet h3'); return h ? h.textContent : null; })()")
         await pg.goto(APP); await pg.wait_for_timeout(1000)
-        check('app is v0.8.0', await L('window.__liftlog.APP_VERSION') == 'v0.8.0')
+        check('app is v0.8.1', await L('window.__liftlog.APP_VERSION') == 'v0.8.1')
         check('fresh app: no plaque on home', await pg.locator('.plaque').count() == 0)
         await L("location.hash = '#/settings'"); await pg.wait_for_timeout(200)
         check('fresh app: Settings never mentions it', 'plaque' not in (await pg.locator('main').inner_text()).lower())
@@ -57,7 +57,12 @@ async def main():
         await pg.locator('[data-act="finish"]').click(); await pg.wait_for_timeout(700)
         check('finishing the workout over 1,000,000 reveals the plaque', await sheet_title() == 'Golden plaque unlocked', await sheet_title())
         body = await pg.locator('.sheet').inner_text()
-        check('reveal shows the total', '1,000,000 lb' in body, body)
+        check('reveal message with reps it took', "You've lifted 1,000,000 lb across 1,056 reps. You're an animal." in body, body)
+        check('reps counted rep by rep up to the crossing', await L('window.__liftlog.repsToPlaque()') == 1056)
+        note = pg.locator('.sheet .reveal-note')
+        check('small italic note below', await note.inner_text() == "It's on your home screen now. You can turn it off in Settings."
+              and await note.evaluate("el => getComputedStyle(el).fontStyle") == 'italic'
+              and float((await note.evaluate("el => getComputedStyle(el).fontSize"))[:-2]) < float((await pg.locator('.sheet .sheet-body').evaluate("el => getComputedStyle(el).fontSize"))[:-2]))
         await pg.screenshot(path=f'{SHOTS}/reveal.png')
         await pg.locator('.sheet button', has_text='Nice').click()
         await L("location.hash = '#/'"); await pg.wait_for_timeout(300)

@@ -363,5 +363,6 @@ html[data-theme="afterhours"] { --m1: #3d1250; --m2: #f2a8e0; --m3: #a03a9a; --m
   -webkit-text-stroke: .6px var(--m5); filter: drop-shadow(0 1px 0 rgba(255,250,220,.55)); }
 .plaque-reveal { display: flex; justify-content: center; margin: 6px 0 14px; }
 .plaque-reveal .gold-head { font-size: 30px; }
+.reveal-note { display: block; margin-top: 8px; font-size: 13px; font-style: italic; }
 @media (prefers-reduced-motion: reduce) { .plaque::after { animation: none; display: none; } }
 .home-head .gold-head .plaque, .home-head .gold-head .metal { font-size: inherit; color: transparent; }
