@@ -8,7 +8,7 @@ import { buildExportZip, readImportFile, planImport } from './backup.js';
 // ============================================================
 const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map(), wi: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.7.2';
+const APP_VERSION = 'v0.7.3';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
@@ -782,11 +782,13 @@ function openEntryMenu(entry) {
   openSheet(`<h3>${esc(entryName(entry))}</h3>
     ${i > 0 ? '<button class="opt" data-a="up">Move up</button>' : ''}
     ${i < w.entries.length - 1 ? '<button class="opt" data-a="down">Move down</button>' : ''}
+    ${isLift(entry) ? `<button class="opt" data-a="change">${SETTINGS.variant ? 'Change exercise or variant' : 'Change exercise'}</button>` : ''}
     <button class="opt danger" data-a="remove">Remove from workout</button>
     <div class="actions"><button data-a="close">Cancel</button></div>`,
     async (e) => {
       const a = e.target.closest('[data-a]'); if (!a) return;
       closeSheet();
+      if (a.dataset.a === 'change') return openChangePicker(entry);
       if (a.dataset.a === 'up' || a.dataset.a === 'down') {
         const j = a.dataset.a === 'up' ? i - 1 : i + 1;
         [w.entries[i], w.entries[j]] = [w.entries[j], w.entries[i]];
@@ -832,17 +834,50 @@ async function finishWorkout(w) {
 // ============================================================
 // Picker: adding an exercise or a cardio activity to a workout
 // ============================================================
-function pickerHtml(kind) {
-  return `<h3>${kind === 'activity' ? 'Add cardio' : 'Add exercise'}</h3>
+// Exercises go: search → variant → subvariant → machine. Every level after the search looks the same:
+// a box that filters the options and can add a new one, the options, a "none" choice, and ‹ Back to the
+// level before it (not all the way to the search). When a level appears:
+//  • Variant: Variants option on, and the exercise has at least one visible variant
+//    (always for a just-created exercise or when changing an entry, so a variant can be added on the spot).
+//  • Subvariant: Subvariants option on, a variant was picked, and it has at least one visible subvariant.
+//  • Machine: Machines option on and the picked variant is a machine variant (even with none yet, to add the first).
+// Where the sheet is lives in its data attributes (see PSTATE): exercise, variant and subvariant picked so far,
+// trail (levels shown, for Back), q (search text), isnew (exercise just created), replace (entry being changed).
+const PICK_LEVELS = {
+  variant: { word: 'variant', none: 'No variant', ask: 'Which variant?', eg: 'Dumbbell' },
+  subvariant: { word: 'subvariant', none: 'None', ask: 'Which subvariant?', eg: 'Close-Grip' },
+  machine: { word: 'machine', none: 'Not specified', ask: 'Which machine?', eg: 'Hammer Strength' },
+};
+function pickerHtml(kind, replacing) {
+  return `<h3>${kind === 'activity' ? 'Add cardio' : replacing ? 'Change exercise' : 'Add exercise'}</h3>
     <input id="pick-q" placeholder="${kind === 'activity' ? 'Search or type a new activity (e.g. Run)' : 'Search or type a new exercise'}" autocomplete="off" autocapitalize="words">
     <div class="pick-list" id="pick-list"></div>`;
 }
-function openPicker(kind) {
-  const sheet = openSheet(pickerHtml(kind), onPickClick, (e, sh) => { if (e.target.id === 'pick-q') drawPickList(sh); }, null, { top: true });
+function openPicker(kind, opts = {}) {
+  const sheet = openSheet(pickerHtml(kind, opts.replace), onPickClick, onPickInput, null, { top: true });
   sheet.dataset.picker = kind;
+  if (opts.replace) sheet.dataset.replace = opts.replace;
   drawPickList(sheet);
-  sheet.querySelector('#pick-q').focus();
+  if (opts.focus !== false) sheet.querySelector('#pick-q').focus();
   return sheet;
+}
+function onPickInput(e, sheet) {
+  if (e.target.id === 'pick-q') { sheet.dataset.q = e.target.value; drawPickList(sheet); }
+  if (e.target.id === 'lvl-q') drawLevelList(sheet);
+}
+const PSTATE = ['picker', 'ex', 'var', 'sub', 'trail', 'q', 'isnew', 'replace', 'step'];
+const pickerState = (sheet) => Object.fromEntries(PSTATE.filter((k) => sheet.dataset[k] !== undefined).map((k) => [k, sheet.dataset[k]]));
+// Name checks can show their own pop-up, which closes the picker. This brings it back with the same state.
+function resumePicker(state) {
+  const open = document.querySelector('.sheet[data-picker]');
+  const sheet = open || openPicker(state.picker || 'exercise', { focus: false, replace: state.replace });
+  Object.assign(sheet.dataset, state);
+  if (!open && sheet.dataset.q) { sheet.querySelector('#pick-q').value = sheet.dataset.q; drawPickList(sheet); }
+  return sheet;
+}
+function currentPicker(kind) {
+  const open = document.querySelector('.sheet[data-picker]');
+  return open || openPicker(kind, { focus: false });
 }
 const pickerPool = (kind) => (kind === 'activity' ? [...S.act.values()] : [...S.ex.values()]);
 
@@ -863,6 +898,90 @@ function drawPickList(sheet) {
   sheet.querySelector('#pick-list').innerHTML = html;
 }
 
+// ---- levels below the exercise ----
+const trailOf = (sheet) => (sheet.dataset.trail ? sheet.dataset.trail.split(',') : []);
+function showLevel(sheet, level) {
+  const t = trailOf(sheet);
+  if (t[t.length - 1] !== level) t.push(level);
+  sheet.dataset.trail = t.join(',');
+  drawLevel(sheet, level);
+}
+function levelPool(sheet) {
+  const ex = S.ex.get(sheet.dataset.ex), step = sheet.dataset.step;
+  if (step === 'variant') return { ex, scope: ex, pool: ex.variants };
+  const v = ex.variants.find((x) => x.id === sheet.dataset.var);
+  const key = step === 'subvariant' ? 'subvariants' : 'machines';
+  if (!v[key]) v[key] = [];
+  return { ex, scope: v, pool: v[key] };
+}
+function drawLevel(sheet, level) {
+  sheet.dataset.step = level;
+  const L = PICK_LEVELS[level], ex = S.ex.get(sheet.dataset.ex);
+  const v = level === 'variant' ? null : ex.variants.find((x) => x.id === sheet.dataset.var);
+  const sv = level === 'machine' && sheet.dataset.sub ? (v.subvariants || []).find((c) => c.id === sheet.dataset.sub) : null;
+  const title = [sv && sv.name, v && v.name, ex.name].filter(Boolean).join(' ');
+  const hint = level === 'variant' && sheet.dataset.isnew ? 'Added to your library. Pick a variant, add one, or skip.' : L.ask;
+  sheet.innerHTML = `<h3>${esc(title)}</h3>
+    <p class="muted small" style="margin:-6px 0 12px">${hint}</p>
+    <input id="lvl-q" placeholder="Search or add a ${L.word} (e.g. ${L.eg})" autocomplete="off" autocapitalize="words">
+    <div class="lvl-list" id="lvl-list"></div>
+    <div class="actions"><button data-back="1">‹ Back</button></div>`;
+  drawLevelList(sheet);
+}
+function drawLevelList(sheet) {
+  const L = PICK_LEVELS[sheet.dataset.step];
+  const q = sheet.querySelector('#lvl-q').value.trim(), ql = q.toLowerCase();
+  const { pool } = levelPool(sheet);
+  const shown = pool.filter((x) => !x.hidden);
+  const match = shown.filter((x) => !ql || x.name.toLowerCase().includes(ql) || nameKey(x.name).includes(nameKey(q)));
+  const exact = q ? pool.find((x) => nameKey(x.name) === nameKey(q)) : null;
+  let html = '';
+  if (exact && exact.hidden) html += `<button data-lpick="${esc(exact.id)}" class="hidden-pick">Unhide “${esc(exact.name)}” and use it</button>`;
+  else if (q && !exact) html += `<button class="primary" data-ladd="1">+ Add “${esc(q)}” as a new ${L.word}</button>`;
+  if (!shown.length && !q) html += `<div class="faint small" style="padding:0 2px 8px">No ${L.word}s yet. Type one above to add it, or skip.</div>`;
+  html += `<div class="variant-grid">${match.map((x) => `<button data-lpick="${esc(x.id)}">${esc(x.name)}</button>`).join('')}
+    ${q ? '' : `<button data-lpick="" class="ghost-outline">${L.none}</button>`}</div>`;
+  sheet.querySelector('#lvl-list').innerHTML = html;
+}
+// A choice at the current level (id null = the "none" choice) moves on to the next level that applies.
+function chooseLevel(sheet, id) {
+  const step = sheet.dataset.step, ex = S.ex.get(sheet.dataset.ex);
+  if (step === 'variant') return afterVariant(sheet, ex, id);
+  if (step === 'subvariant') return afterSubvariant(sheet, ex, sheet.dataset.var || null, id);
+  return finishPick(ex, sheet.dataset.var || null, sheet.dataset.sub || null, id);
+}
+const activeKids = (v, key) => (v && v[key] ? v[key].filter((c) => !c.hidden) : []);
+function afterVariant(sheet, ex, vId) {
+  Object.assign(sheet.dataset, { var: vId || '', sub: '' });
+  const v = vId ? ex.variants.find((x) => x.id === vId) : null;
+  if (v && SETTINGS.subvariants && activeKids(v, 'subvariants').length) return showLevel(sheet, 'subvariant');
+  return afterSubvariant(sheet, ex, vId, null);
+}
+function afterSubvariant(sheet, ex, vId, subId) {
+  sheet.dataset.sub = subId || '';
+  const v = vId ? ex.variants.find((x) => x.id === vId) : null;
+  if (v && SETTINGS.machines && isMachineVariant(v)) return showLevel(sheet, 'machine');
+  return finishPick(ex, vId, subId, null);
+}
+async function addAtLevel(sheet) {
+  const step = sheet.dataset.step, input = sheet.querySelector('#lvl-q'), name = input.value.trim();
+  if (!name) { input.focus(); return; }
+  const { ex, scope, pool } = levelPool(sheet);
+  const state = pickerState(sheet);
+  const r = await vetName(step, name, { scope });
+  const again = resumePicker(state);
+  if (r.action === 'cancel') { drawLevel(again, step); again.querySelector('#lvl-q').value = name; drawLevelList(again); return; }
+  let c = r.action === 'use' ? r.item : null;
+  if (!c) {
+    c = { id: db.uid(), name, hidden: false, createdAt: nowIso(), updatedAt: nowIso() };
+    if (step === 'variant') Object.assign(c, { subvariants: [], machines: [] });
+    pool.push(c);
+  }
+  c.hidden = false;
+  await saveExercise(ex);
+  return chooseLevel(again, c.id);
+}
+
 async function useItem(kind, item) {
   if (item.hidden) { item.hidden = false; if (kind === 'activity') await saveActivity(item); else await saveExercise(item); }
 }
@@ -870,12 +989,13 @@ async function onPickClick(e, sheet) {
   const kind = sheet.dataset.picker || 'exercise';
   const pick = e.target.closest('[data-pick]');
   const create = e.target.closest('[data-create]');
-  const vpick = e.target.closest('[data-vpick]');
   if (create) {
     const name = sheet.querySelector('#pick-q').value.trim();
     if (!name) return;
+    const state = pickerState(sheet);
     const r = await vetName(kind, name);
-    if (r.action === 'cancel') { openPicker(kind); return; }
+    const again = resumePicker(state);
+    if (r.action === 'cancel') return;
     if (r.action === 'use') { await useItem(kind, r.item); return pickItem(kind, r.item); }
     if (kind === 'activity') {
       const a = { id: db.uid(), name, hidden: false, createdAt: nowIso(), updatedAt: nowIso() };
@@ -884,104 +1004,70 @@ async function onPickClick(e, sheet) {
     }
     const ex = { id: db.uid(), name, variants: [], hidden: false, createdAt: nowIso(), updatedAt: nowIso(), lastUsed: null };
     S.ex.set(ex.id, ex); await saveExercise(ex);
-    if (!SETTINGS.variant) return addEntry(ex, null);
-    return drawVariantStep(currentPicker(kind), ex, true);
+    return pickItem(kind, ex, { isNew: true, sheet: again });
   }
   if (pick) {
     const item = (kind === 'activity' ? S.act : S.ex).get(pick.dataset.pick);
     await useItem(kind, item);
     return pickItem(kind, item);
   }
-  if (vpick) {
-    const ex = S.ex.get(sheet.dataset.ex);
-    return afterVariant(sheet, ex, vpick.dataset.vpick || null);
+  const lpick = e.target.closest('[data-lpick]');
+  if (lpick) {
+    const { ex, pool } = levelPool(sheet);
+    const item = lpick.dataset.lpick ? pool.find((x) => x.id === lpick.dataset.lpick) : null;
+    if (item && item.hidden) { item.hidden = false; await saveExercise(ex); }
+    return chooseLevel(sheet, item ? item.id : null);
   }
-  const cpick = e.target.closest('[data-cpick]');
-  if (cpick) { // a subvariant or machine was chosen ("" = none / not specified)
-    const ex = S.ex.get(sheet.dataset.ex), vId = sheet.dataset.var;
-    if (sheet.dataset.step === 'subvariant') return afterSubvariant(sheet, ex, vId, cpick.dataset.cpick || null);
-    return addEntry(ex, vId, sheet.dataset.sub || null, cpick.dataset.cpick || null);
-  }
-  if (e.target.closest('[data-newchild]')) {
-    const ex = S.ex.get(sheet.dataset.ex), v = ex.variants.find((x) => x.id === sheet.dataset.var);
-    const step = sheet.dataset.step, key = step === 'subvariant' ? 'subvariants' : 'machines';
-    const input = sheet.querySelector('#newchild');
-    const name = input.value.trim();
-    if (!name) { input.focus(); return; }
-    const r = await vetName(step, name, { scope: v });
-    const again = currentPicker('exercise'); Object.assign(again.dataset, { ex: ex.id, var: v.id, sub: sheet.dataset.sub || '' });
-    if (r.action === 'cancel') return drawChildStep(again, ex, v, step);
-    let c = r.action === 'use' ? r.item : null;
-    if (!c) { c = { id: db.uid(), name, hidden: false, createdAt: nowIso(), updatedAt: nowIso() }; v[key].push(c); }
-    c.hidden = false;
-    await saveExercise(ex);
-    if (step === 'subvariant') return afterSubvariant(again, ex, v.id, c.id);
-    return addEntry(ex, v.id, again.dataset.sub || null, c.id);
-  }
-  if (e.target.closest('[data-newvar]')) {
-    const ex = S.ex.get(sheet.dataset.ex);
-    const input = sheet.querySelector('#newvar');
-    const name = input.value.trim();
-    if (!name) { input.focus(); return; }
-    const r = await vetName('variant', name, { scope: ex });
-    if (r.action === 'cancel') return drawVariantStep(currentPicker('exercise'), ex, false);
-    let v = r.action === 'use' ? r.item : null;
-    if (!v) { v = { id: db.uid(), name, hidden: false, createdAt: nowIso(), updatedAt: nowIso(), subvariants: [], machines: [] }; ex.variants.push(v); }
-    v.hidden = false;
-    await saveExercise(ex);
-    return afterVariant(currentPicker('exercise'), ex, v.id);
-  }
-  if (e.target.closest('[data-back]')) {
-    sheet.innerHTML = pickerHtml(kind);
-    drawPickList(sheet);
+  if (e.target.closest('[data-ladd]')) return addAtLevel(sheet);
+  if (e.target.closest('[data-back]')) { // one level up; from the first level, back to the search with its text
+    const t = trailOf(sheet); t.pop(); sheet.dataset.trail = t.join(',');
+    const prev = t[t.length - 1];
+    if (!prev) {
+      sheet.dataset.isnew = ''; delete sheet.dataset.step;
+      sheet.innerHTML = pickerHtml(kind, sheet.dataset.replace);
+      sheet.querySelector('#pick-q').value = sheet.dataset.q || '';
+      return drawPickList(sheet);
+    }
+    if (prev === 'variant') Object.assign(sheet.dataset, { var: '', sub: '' });
+    if (prev === 'subvariant') sheet.dataset.sub = '';
+    return drawLevel(sheet, prev);
   }
 }
-function currentPicker(kind) {
-  const open = document.querySelector('.sheet[data-picker]');
-  return open || openPicker(kind);
-}
-function pickItem(kind, item) {
+function pickItem(kind, item, { isNew = false, sheet = null } = {}) {
   if (kind === 'activity') return addCardioEntry(item);
-  const vs = activeVariants(item);
-  if (!SETTINGS.variant) return addEntry(item, null);
-  if (vs.length <= 1) return afterVariant(currentPicker('exercise'), item, vs[0] ? vs[0].id : null);
-  return drawVariantStep(currentPicker('exercise'), item, false);
+  sheet = sheet || currentPicker('exercise');
+  Object.assign(sheet.dataset, { ex: item.id, var: '', sub: '', trail: '', isnew: isNew ? '1' : '' });
+  if (!SETTINGS.variant) return finishPick(item, null, null, null);
+  if (activeVariants(item).length || isNew || sheet.dataset.replace) return showLevel(sheet, 'variant');
+  return afterVariant(sheet, item, null);
 }
-// After the variant: ask for a subvariant (if that option is on and the variant has some),
-// then a machine (if that option is on and it's a machine variant). Otherwise add straight away.
-const activeKids = (v, key) => (v && v[key] ? v[key].filter((c) => !c.hidden) : []);
-function afterVariant(sheet, ex, vId) {
-  const v = vId ? ex.variants.find((x) => x.id === vId) : null;
-  if (v && SETTINGS.subvariants && activeKids(v, 'subvariants').length) { Object.assign(sheet.dataset, { ex: ex.id, var: v.id, sub: '' }); return drawChildStep(sheet, ex, v, 'subvariant'); }
-  return afterSubvariant(sheet, ex, vId, null);
+// The end of the path: add a new entry, or (when changing one) update it in place, keeping its sets and note.
+function finishPick(ex, variantId, subvariantId, machineId) {
+  const sheet = document.querySelector('.sheet[data-picker]');
+  const replaceId = sheet && sheet.dataset.replace;
+  if (replaceId) return changeEntry(replaceId, ex, variantId, subvariantId, machineId);
+  return addEntry(ex, variantId, subvariantId, machineId);
 }
-function afterSubvariant(sheet, ex, vId, subId) {
-  const v = vId ? ex.variants.find((x) => x.id === vId) : null;
-  if (v && SETTINGS.machines && isMachineVariant(v)) { Object.assign(sheet.dataset, { ex: ex.id, var: v.id, sub: subId || '' }); return drawChildStep(sheet, ex, v, 'machine'); }
-  return addEntry(ex, vId, subId, null);
+async function changeEntry(entryId, ex, variantId, subvariantId, machineId) {
+  const w = curWorkout();
+  const entry = w && w.entries.find((x) => x.id === entryId);
+  closeSheet();
+  if (!entry) return;
+  // levels that are switched off keep what was logged (hidden, never deleted) when the level above didn't change
+  const sameEx = entry.exerciseId === ex.id;
+  if (sameEx && !SETTINGS.variant) [variantId, subvariantId, machineId] = [entry.variantId, entry.subvariantId, entry.machineId];
+  const sameVar = sameEx && (entry.variantId || null) === (variantId || null);
+  if (sameVar && !SETTINGS.subvariants) subvariantId = entry.subvariantId;
+  if (sameVar && !SETTINGS.machines) machineId = entry.machineId;
+  Object.assign(entry, { exerciseId: ex.id, variantId: variantId || null, subvariantId: subvariantId || null, machineId: machineId || null });
+  ex.lastUsed = nowIso();
+  await Promise.all([saveWorkout(w), saveExercise(ex)]);
+  renderWorkout(w.id);
 }
-function drawChildStep(sheet, ex, v, step) {
-  sheet.dataset.step = step;
-  const isSub = step === 'subvariant';
-  const kids = activeKids(v, isSub ? 'subvariants' : 'machines');
-  const sv = sheet.dataset.sub ? (v.subvariants || []).find((c) => c.id === sheet.dataset.sub) : null;
-  const title = [sv && sv.name, v.name, ex.name].filter(Boolean).join(' ');
-  sheet.innerHTML = `<h3>${esc(title)}</h3>
-    <p class="muted small" style="margin:-6px 0 12px">${isSub ? 'Which subvariant?' : 'Which machine?'}</p>
-    <div class="variant-grid">${kids.map((c) => `<button data-cpick="${esc(c.id)}">${esc(c.name)}</button>`).join('')}
-      <button data-cpick="" class="ghost-outline">${isSub ? 'None' : 'Not specified'}</button></div>
-    <div class="row" style="margin-top:10px"><input id="newchild" data-pending class="grow" placeholder="${isSub ? 'New subvariant (e.g. Close-Grip)' : 'New machine (e.g. Hammer Strength)'}" autocomplete="off" autocapitalize="words"><button data-newchild="1">Add</button></div>
-    <div class="actions"><button data-back="1">‹ Back</button></div>`;
-}
-
-function drawVariantStep(sheet, ex, isNew) {
-  sheet.dataset.ex = ex.id; sheet.dataset.step = 'variant';
-  const vs = activeVariants(ex);
-  sheet.innerHTML = `<h3>${esc(ex.name)}</h3>
-    <p class="muted small" style="margin:-6px 0 12px">${isNew ? 'Added to your library. Pick a variant, add one, or skip.' : 'Which variant?'}</p>
-    <div class="variant-grid">${vs.map((v) => `<button data-vpick="${esc(v.id)}">${esc(v.name)}</button>`).join('')}</div>
-    <div class="row" style="margin-top:10px"><input id="newvar" data-pending class="grow" placeholder="New variant (e.g. Dumbbell)" autocomplete="off" autocapitalize="words"><button data-newvar="1">Add</button></div>
-    <div class="actions">${isNew ? '<button data-vpick="">No variant</button>' : '<button data-back="1">‹ Back</button>'}</div>`;
+function openChangePicker(entry) {
+  const ex = S.ex.get(entry.exerciseId);
+  const sheet = openPicker('exercise', { focus: false, replace: entry.id });
+  if (ex && SETTINGS.variant) { Object.assign(sheet.dataset, { ex: ex.id, var: '', sub: '', trail: '' }); showLevel(sheet, 'variant'); }
 }
 
 async function addEntry(ex, variantId, subvariantId = null, machineId = null) {
@@ -2044,8 +2130,13 @@ app.addEventListener('keydown', (e) => {
   if (e.target.dataset.exfield || e.target.dataset.vfield || e.target.dataset.actfield) { e.preventDefault(); e.target.blur(); }
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.target.id === 'newvar') { e.preventDefault(); e.target.parentElement.querySelector('[data-newvar]').click(); }
-  if (e.key === 'Enter' && e.target.id === 'newchild') { e.preventDefault(); e.target.parentElement.querySelector('[data-newchild]').click(); }
+  if (e.key === 'Enter' && e.target.id === 'lvl-q') { // an exact match, else the first button (Add / Unhide / the top match)
+    e.preventDefault();
+    const q = e.target.value.trim(); if (!q) return;
+    const list = document.querySelector('#lvl-list');
+    const hit = [...list.querySelectorAll('[data-lpick]')].find((b) => b.dataset.lpick && nameKey(b.textContent) === nameKey(q)) || list.querySelector('button');
+    if (hit) hit.click();
+  }
   if (e.key === 'Enter' && e.target.id === 'pick-q') {
     e.preventDefault();
     const first = document.querySelector('#pick-list button');
