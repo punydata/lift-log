@@ -336,3 +336,32 @@ input.missing { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger)
 /* Picker levels (variant / subvariant / machine) */
 .lvl-list { margin-top: 10px; }
 .lvl-list > button { display: block; width: 100%; text-align: left; margin-bottom: 8px; padding: 14px; font-weight: 600; }
+
+/* ---------- v0.8: golden plaque (hidden unlock) ---------- */
+/* The plaque is always the same gold; the lettering is steel tinted to suit each theme. */
+:root, html[data-theme="chalk"] { --m1: #1d2f5a; --m2: #a9bfeb; --m3: #3a5594; --m4: #142244; --m5: #0b1430; }
+html[data-theme="oat-milk"] { --m1: #5a2412; --m2: #eaa47e; --m3: #9a4526; --m4: #4a1c0c; --m5: #2e1006; }
+html[data-theme="sage"] { --m1: #1d3325; --m2: #a6caae; --m3: #3c6a4b; --m4: #15271b; --m5: #0c1a10; }
+html[data-theme="varsity"] { --m1: #5c0f0c; --m2: #ea8279; --m3: #9e2f2a; --m4: #4a0a08; --m5: #2c0504; }
+html[data-theme="iron"] { --m1: #4a4e53; --m2: #f6f8fa; --m3: #8d939a; --m4: #33373b; --m5: #1a1c1e; }
+html[data-theme="blackout"] { --m1: #0a0a0a; --m2: #8e8e8e; --m3: #1e1e1e; --m4: #000000; --m5: #000000; }
+html[data-theme="ember"] { --m1: #4a1a0a; --m2: #ffb784; --m3: #cc5d28; --m4: #3a1206; --m5: #220a03; }
+html[data-theme="deep-end"] { --m1: #12324a; --m2: #cfeeff; --m3: #3e86b4; --m4: #0e2638; --m5: #08192a; }
+html[data-theme="afterhours"] { --m1: #3d1250; --m2: #f2a8e0; --m3: #a03a9a; --m4: #2c0c3c; --m5: #1a0626; }
+.home-head.gold { align-items: center; }
+.gold-head { margin: 0; font-size: 26px; line-height: 1; }
+.plaque { position: relative; overflow: hidden; display: inline-block; padding: 4px 14px 5px; border-radius: 7px; border: 1px solid #6b4a0c;
+  background: linear-gradient(165deg, #8a6414 0%, #f3d273 20%, #fff4c8 30%, #dcac38 46%, #a97a1b 68%, #efca66 86%, #8a6414 100%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.75), inset 0 -2px 0 rgba(95,62,5,.55), 0 2px 5px rgba(0,0,0,.28); }
+.plaque::before { content: ""; position: absolute; inset: 2px; border-radius: 5px; border: 1px solid rgba(110,75,10,.45); pointer-events: none; }
+.plaque::after { content: ""; position: absolute; top: 0; bottom: 0; width: 40%; left: -60%; pointer-events: none;
+  background: linear-gradient(100deg, transparent, rgba(255,255,255,.75), transparent); animation: plaque-gleam 4s ease-in-out infinite; }
+@keyframes plaque-gleam { 0%, 55% { left: -60%; } 85%, 100% { left: 130%; } }
+.metal { position: relative; z-index: 1; display: inline-block; font-weight: 800; letter-spacing: .01em;
+  background: linear-gradient(180deg, var(--m1) 0%, var(--m2) 38%, var(--m3) 52%, var(--m4) 100%);
+  -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent;
+  -webkit-text-stroke: .6px var(--m5); filter: drop-shadow(0 1px 0 rgba(255,250,220,.55)); }
+.plaque-reveal { display: flex; justify-content: center; margin: 6px 0 14px; }
+.plaque-reveal .gold-head { font-size: 30px; }
+@media (prefers-reduced-motion: reduce) { .plaque::after { animation: none; display: none; } }
+.home-head .gold-head .plaque, .home-head .gold-head .metal { font-size: inherit; color: transparent; }
