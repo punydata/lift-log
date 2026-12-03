@@ -29,6 +29,7 @@ WOS = [wo('w1', '11-01', [st(1, 135, 10, ['Warmup']), st(2, 185, 5), st(3, 175, 
        wo('w2', '11-08', [st(4, 190, 5)], 45),
        wo('w3', '11-15', [st(5, 100, 1)], 600),  # 10 h: left out of time totals
        wo('w4', '12-03', [st(6, 95, 10, ['Warmup']), st(7, 200, 5), st(8, 180, 8, ['Drop Set'], drops=[(100, 10)]), st(9, 150, 3)], 0, ended=False)]
+WOS[3]['entries'][0]['note'] = 'Felt strong'; WOS[3]['entries'][0]['sets'][1]['rpe'] = 8
 WI = [{'id': 'wi1', 'date': '2026-11-01', 'weight': 200, 'createdAt': T, 'updatedAt': T}]
 
 async def main():
@@ -42,7 +43,7 @@ async def main():
         async def nav(h): await L(f"location.hash = '{h}'"); await pg.wait_for_timeout(250)
         async def tabs(): return await L("[...document.querySelectorAll('[data-act=prog-tab]')].map(b => b.textContent)")
         await pg.goto(APP); await pg.wait_for_timeout(900)
-        check('app is v0.9.0', await L('window.__liftlog.APP_VERSION') == 'v0.9.0')
+        check('app is v0.9.1', await L('window.__liftlog.APP_VERSION') == 'v0.9.1')
         check('defaults: body weight tracking on, lifetime totals on', await L("window.__liftlog.SETTINGS.weighHome && window.__liftlog.SETTINGS.lifetime"))
         for s_, r in [('exercises', EX), ('activities', ACT), ('workouts', WOS), ('weighins', WI)]: await put(s_, r)
         await nav('#/'); await pg.reload(); await pg.wait_for_timeout(900)
@@ -99,21 +100,23 @@ async def main():
         await nav('#/workout/w4'); await pg.locator('[data-act="finish"]').click(); await pg.wait_for_timeout(700)
         check('Finish opens the summary', (await L('location.hash')).startswith('#/summary/w4'), await L('location.hash'))
         sm = await pg.locator('main').inner_text()
-        # w4: 95x10 wu 950 + 200x5 1000 + 180x8 1440 + drop 100x10 1000 + 150x3 450 = 4840; reps 10+5+8+10+3 = 36
-        check('summary: weight lifted', '4,840 lb' in sm, sm[:400])
-        vals = await L("[...document.querySelectorAll('.stats .stat')].map(s => s.querySelector('.stat-v').textContent + '|' + s.querySelector('.stat-l').textContent)")
-        check('summary stat tiles', vals[1:] == ['1|Exercises', '4|Sets', '36|Reps'], vals)
-        check('summary: rep PR 200 × 5 beats 190 (+10 lb)', 'rep prs' in sm.lower() and '200 lb × 5 · was 190 lb' in sm and '+10 lb' in sm, sm)
-        check('summary: 180 × 8 beats 175 × 8 too', '180 lb × 8 · was 175 lb' in sm)
-        check('summary: 150 × 3 (no earlier 3-rep set) is not a PR', '× 3 · was' not in sm)
-        check('summary: exercise row with top set', 'top set 200 × 5' in sm)
+        check('summary: no weight-lifted total', 'Weight lifted' not in sm and '4,840' not in sm and await pg.locator('.sum-hero, .stats').count() == 0, sm[:300])
+        dur = await pg.locator('.sum-time b').inner_text()
+        check('summary: duration from start to Finish', bool(__import__('re').fullmatch(r'(\d+h )?\d+m', dur)), dur)
+        check('summary: start – end times', ' – ' in await pg.locator('.sum-time span').inner_text())
+        check('summary: facts line', '1 exercise · 4 sets · 2 PRs' in sm, sm[:300])
+        heads = await L("[...document.querySelectorAll('.sum-table')[0].querySelectorAll('th')].map(t => t.textContent)")
+        check('table columns: Set / lb / Reps / Type / RPE (no ROM, none logged)', heads == ['Set', 'lb', 'Reps', 'Type', 'RPE'], heads)
+        rows = await L("[...document.querySelectorAll('.sum-table')[0].querySelectorAll('tbody tr')].map(r => [...r.cells].map(c => c.innerText.trim()).join('|'))")
+        check('table rows: warmup, PRs, drop row, set types, RPE', rows == ['W|95|10|Warmup|–', '1|200|5|PR|8', '2|180|8|Drop PR|–', '↳|100|10|Drop|', '3|150|3||–'], rows)
+        check('summary: exercise note shown', 'Felt strong' in sm)
         await pg.screenshot(path=f'{SHOTS}/summary.png', full_page=True)
         await pg.locator('button', has_text='Done').click(); await pg.wait_for_timeout(200)
         check('Done → Workouts', await L('location.hash') == '#/workouts')
         await nav('#/workout/w1')
         await pg.locator('button', has_text='View summary').click(); await pg.wait_for_timeout(200)
         sm1 = await pg.locator('main').inner_text()
-        check('View summary from a finished workout; first workout has no PRs; cardio listed', 'rep prs' not in sm1.lower() and 'Run' in sm1 and '20 min · 2 mi · 200 cal' in sm1, sm1)
+        check('View summary from a finished workout; first workout has no PRs; cardio listed', 'PR' not in sm1 and 'Run\t20\t2\t200' in sm1, sm1)
         await pg.locator('.topbar button, .topbar a').first.click(); await pg.wait_for_timeout(200)
         check('Back from summary returns to that workout', (await L('location.hash')).startswith('#/workout/w1'), await L('location.hash'))
         check('no page errors', not errs, errs)

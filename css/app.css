@@ -383,3 +383,19 @@ html[data-theme="afterhours"] { --m1: #3d1250; --m2: #f2a8e0; --m3: #a03a9a; --m
 .sum-name { font-weight: 600; }
 .sum-num { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 14px; white-space: nowrap; }
 .sum-row.pr .sum-num { color: var(--ok); font-weight: 600; }
+.sum-time { display: flex; justify-content: space-between; align-items: baseline; margin-top: 6px; font-size: 15px; }
+.sum-time b { font-size: 17px; font-variant-numeric: tabular-nums; }
+.sum-ex { margin-top: 18px; }
+.sum-ex .sum-name { margin-bottom: 6px; }
+.sum-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.sum-table th { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.sum-table td { padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.sum-table .c-set { width: 34px; color: var(--muted); }
+.sum-table .c-num { text-align: right; white-space: nowrap; }
+.sum-table th.c-num { text-align: right; }
+.sum-table .c-type { color: var(--muted); }
+.sum-table tr.warm td { color: var(--muted); }
+.sum-table tr.drop td { padding-top: 3px; color: var(--muted); }
+.sum-table .sub-x { color: var(--muted); font-size: 12px; }
+.pr-pill { display: inline-block; padding: 0 5px; border-radius: 6px; border: 1px solid var(--ok); color: var(--ok); font-size: 11px; font-weight: 700; letter-spacing: .03em; }
+.sum-note { margin-top: 6px; font-size: 13px; color: var(--muted); font-style: italic; white-space: pre-wrap; }

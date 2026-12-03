@@ -8,7 +8,7 @@ import { buildExportZip, readImportFile, planImport } from './backup.js';
 // ============================================================
 const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map(), wi: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.9.0';
+const APP_VERSION = 'v0.9.1';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
@@ -1785,40 +1785,68 @@ function workoutPRs(w) {
 }
 
 // ============================================================
-// Workout summary: shown after Finish, and from a finished workout's "View summary"
+// Workout summary: shown after Finish, and from a finished workout's "View summary".
+// A plain table per exercise: set, weight, reps, set type (and RPE/ROM/notes when those fields are on).
 // ============================================================
+const TYPE_SHORT = { 'Warmup': 'Warmup', 'Drop Set': 'Drop', 'Superset': 'Superset', 'Myo-rep Match': 'Myo', 'Force Reps': 'Forced' };
+function sessionMinutes(w) { // the real start-to-Finish time for this workout's summary
+  if (!w.endedAt) return null;
+  const m = Math.round((new Date(w.endedAt) - new Date(w.date)) / 60000);
+  return m >= 1 ? m : null;
+}
 function renderSummary(id) {
   const w = S.wo.get(id);
   const [bh, bl] = backTo('#/workouts', 'Workouts');
-  const t = workoutTotals(w);
-  const mins = workoutMinutes(w);
-  const prs = workoutPRs(w);
+  const mins = sessionMinutes(w);
   const title = w.name || (w.type === 'cardio' ? 'Cardio' : 'Workout');
   const lifts = liftEntries(w).filter((e) => e.sets.some((s) => !isBlank(s)));
   const cardio = w.entries.filter((e) => !isLift(e));
-  const liftRow = (e) => {
-    const sets = e.sets.filter((s) => !isBlank(s));
-    const work = sets.filter((s) => !isWarmup(s) && s.weight !== null && s.reps !== null);
-    const top = work.reduce((b, s) => (!b || s.weight > b.weight || (s.weight === b.weight && s.reps > b.reps) ? s : b), null);
-    const vol = sets.reduce((a, s) => a + setVolume(s), 0);
-    return `<div class="sum-row"><div class="grow"><div class="sum-name">${esc(entryName(e))}</div>
-      <div class="sum-sub">${plural(sets.length, 'set')}${top ? ` · top set ${esc(fmtNum(top.weight))} × ${top.reps}` : ''}</div></div>
-      <div class="sum-num">${vol ? fmtInt(vol) + ' lb' : ''}</div></div>`;
+  // mark the first set that set each rep PR
+  const prSets = new Set();
+  for (const r of workoutPRs(w)) {
+    const hit = lifts.filter((e) => entryKey(e) === r.key).flatMap((e) => e.sets).find((x) => usable(x) && x.reps === r.reps && x.weight === r.weight);
+    if (hit) prSets.add(hit.id);
+  }
+  const prCount = prSets.size;
+  const nSets = lifts.reduce((a, e) => a + e.sets.filter((x) => !isBlank(x)).length, 0);
+  const num = (v) => (v === null || v === undefined ? '–' : esc(fmtNum(v)));
+  const liftTable = (e) => {
+    const sets = e.sets.filter((x) => !isBlank(x));
+    const showType = (SETTINGS.setTypes && sets.some((x) => x.types.length)) || sets.some((x) => prSets.has(x.id));
+    const showRpe = SETTINGS.rpe && sets.some((x) => x.rpe);
+    const showRom = SETTINGS.rom && sets.some((x) => x.rom);
+    let n = 0;
+    const rows = sets.map((x) => {
+      const warm = isWarmup(x);
+      let reps = num(x.reps);
+      if (SETTINGS.setTypes && x.types.includes('Myo-rep Match')) { const m = x.myo.minis.map((k) => k.reps).filter((k) => k !== null); if (m.length) reps += ' <span class="sub-x">+' + m.join('+') + '</span>'; }
+      if (SETTINGS.setTypes && x.types.includes('Force Reps') && x.force && x.force.reps) reps += ` <span class="sub-x">+${x.force.reps}F</span>`;
+      const types = SETTINGS.setTypes ? x.types.map((t) => TYPE_SHORT[t] || t).join(', ') : '';
+      const pr = prSets.has(x.id) ? '<span class="pr-pill">PR</span>' : '';
+      const main = `<tr class="${warm ? 'warm' : ''}"><td class="c-set">${warm ? 'W' : ++n}</td><td class="c-num">${num(x.weight)}</td><td class="c-num">${reps}</td>
+        ${showType ? `<td class="c-type">${esc(types)}${types && pr ? ' ' : ''}${pr}</td>` : ''}${showRpe ? `<td class="c-num">${num(x.rpe)}</td>` : ''}${showRom ? `<td class="c-num">${num(x.rom)}</td>` : ''}</tr>`;
+      const drops = SETTINGS.setTypes && x.types.includes('Drop Set')
+        ? x.drops.filter((d) => d.weight !== null || d.reps !== null).map((d) => `<tr class="drop"><td class="c-set">↳</td><td class="c-num">${num(d.weight)}</td><td class="c-num">${num(d.reps)}</td>
+          ${showType ? '<td class="c-type">Drop</td>' : ''}${showRpe ? '<td></td>' : ''}${showRom ? '<td></td>' : ''}</tr>`).join('') : '';
+      return main + drops;
+    }).join('');
+    return `<section class="sum-ex"><div class="sum-name">${esc(entryName(e))}</div>
+      <table class="sum-table"><thead><tr><th class="c-set">Set</th><th class="c-num">lb</th><th class="c-num">Reps</th>${showType ? '<th class="c-type">Type</th>' : ''}${showRpe ? '<th class="c-num">RPE</th>' : ''}${showRom ? '<th class="c-num">ROM</th>' : ''}</tr></thead>
+      <tbody>${rows}</tbody></table>
+      ${SETTINGS.notes && e.note ? `<div class="sum-note">${esc(e.note)}</div>` : ''}</section>`;
   };
-  const cardioRow = (e) => `<div class="sum-row"><div class="grow"><div class="sum-name">${esc(entryName(e))}</div>
-      <div class="sum-sub">${[e.minutes !== null ? `${fmtNum(e.minutes)} min` : '', e.miles !== null ? `${fmtNum(e.miles)} mi` : '', e.calories !== null ? `${fmtNum(e.calories)} cal` : ''].filter(Boolean).join(' · ')}</div></div></div>`;
-  const stats = w.type === 'cardio' && !lifts.length
-    ? [stat('Duration', fmtDuration(mins)), stat('Cardio', `${fmtInt(t.minutes)} min`), stat('Distance', `${fmtMiles(t.miles)} mi`), stat('Calories', fmtInt(t.calories))]
-    : [stat('Duration', fmtDuration(mins)), stat('Exercises', t.exercises), stat('Sets', t.sets), stat('Reps', fmtInt(t.reps))];
+  const cardioTable = cardio.length ? `<section class="sum-ex"><div class="sum-name">Cardio</div>
+      <table class="sum-table"><thead><tr><th>Activity</th><th class="c-num">Min</th><th class="c-num">Mi</th><th class="c-num">Cal</th></tr></thead>
+      <tbody>${cardio.map((e) => `<tr><td>${esc(entryName(e))}</td><td class="c-num">${num(e.minutes)}</td><td class="c-num">${num(e.miles)}</td><td class="c-num">${num(e.calories)}</td></tr>`).join('')}</tbody></table>
+      ${SETTINGS.notes ? cardio.filter((e) => e.note).map((e) => `<div class="sum-note"><b>${esc(entryName(e))}:</b> ${esc(e.note)}</div>`).join('') : ''}</section>` : '';
+  const facts = [lifts.length ? plural(lifts.length, 'exercise') : '', nSets ? plural(nSets, 'set') : '', cardio.length ? `${cardio.length} cardio` : '', prCount ? plural(prCount, 'PR') : ''].filter(Boolean).join(' · ');
   app.innerHTML = topbar('Summary', bh, bl) + `<main>
     <section class="card sum-card">
-      <div class="sum-head"><h2>${esc(title)}</h2><div class="sum-sub">${esc(longDate(w.date))} · ${esc(timeOf(w.date))}${w.endedAt ? '–' + esc(timeOf(w.endedAt)) : ''}</div></div>
-      ${t.volume ? `<div class="sum-hero"><span class="stat-v">${fmtInt(t.volume)} lb</span><span class="stat-l">Weight lifted</span></div>` : ''}
-      <div class="stats">${stats.join('')}</div>
-      ${prs.length ? `<div class="sum-section">Rep PRs</div>${prs.map((r) => `<div class="sum-row pr"><div class="grow"><div class="sum-name">${esc(keyName(r.key))}</div>
-        <div class="sum-sub">${esc(fmtNum(r.weight))} lb × ${r.reps} · was ${esc(fmtNum(r.prev))} lb</div></div><div class="sum-num">+${esc(fmtNum(r.weight - r.prev))} lb</div></div>`).join('')}` : ''}
-      ${lifts.length ? `<div class="sum-section">Exercises</div>${lifts.map(liftRow).join('')}` : ''}
-      ${cardio.length ? `<div class="sum-section">Cardio</div>${cardio.map(cardioRow).join('')}` : ''}
+      <div class="sum-head"><h2>${esc(title)}</h2>
+        <div class="sum-sub">${esc(longDate(w.date))}</div>
+        <div class="sum-time"><span>${esc(timeOf(w.date))}${w.endedAt ? ' – ' + esc(timeOf(w.endedAt)) : ''}</span><b>${mins !== null ? esc(fmtDuration(mins)) : ''}</b></div>
+        ${facts ? `<div class="sum-sub">${facts}</div>` : ''}</div>
+      ${lifts.map(liftTable).join('')}${cardioTable}
       ${!lifts.length && !cardio.length ? '<div class="empty">Nothing was logged in this workout.</div>' : ''}
     </section>
     <button class="primary block" data-nav="${esc(bh)}" style="padding:14px;margin-top:12px">Done</button>
