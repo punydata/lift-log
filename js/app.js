@@ -8,12 +8,13 @@ import { buildExportZip, readImportFile, planImport } from './backup.js';
 // ============================================================
 const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map(), wi: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.8.1';
+const APP_VERSION = 'v0.9.0';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
 // Which optional fields are shown. Saved on the phone; turning one off only hides it.
-const DEFAULT_SETTINGS = { variant: true, setTypes: true, rom: true, rpe: true, notes: true, history: true, subvariants: false, machines: false, weighHome: true };
+const DEFAULT_SETTINGS = { variant: true, setTypes: true, rom: true, rpe: true, notes: true, history: true, subvariants: false, machines: false, weighHome: true, lifetime: true };
+// weighHome = body weight tracking across the whole app (the key name is kept from v0.7, when it only covered the home card).
 const SETTING_LABELS = [
   ['variant', 'Exercise variants', 'Barbell, Dumbbell, Cable… Off: the variant step is skipped when adding exercises.'],
   ['setTypes', 'Set types', 'Warmup, Drop Set, Superset, Myo-rep Match, Force Reps'],
@@ -315,6 +316,7 @@ function route() {
   if (view === 'exercise' && S.ex.has(id)) return renderExerciseEdit(id);
   if (view === 'activity' && S.act.has(id)) return renderActivityEdit(id);
   if (view === 'progress') return renderProgress();
+  if (view === 'summary' && S.wo.has(id)) return renderSummary(id);
   if (view === 'settings') return renderSettings();
   return renderHome();
 }
@@ -540,7 +542,8 @@ function renderWorkout(id, focusSel) {
     ${cardio ? '<button class="block" data-act="add-cardio" style="padding:14px">+ Add cardio</button>'
       : `<button class="block" data-act="add-exercise" style="padding:14px">+ Add exercise</button>
          <button class="block ghost-outline" data-act="add-cardio" style="margin-top:8px">+ Add cardio</button>`}
-    ${w.endedAt ? '' : `<button class="primary block" data-act="finish" style="padding:14px;margin-top:12px">Finish workout</button>`}
+    ${w.endedAt ? `<button class="block" data-nav="${esc(withBack('#/summary/' + w.id, '#/workout/' + w.id))}" style="padding:14px;margin-top:12px">View summary</button>`
+      : `<button class="primary block" data-act="finish" style="padding:14px;margin-top:12px">Finish workout</button>`}
     <button class="ghost danger block" data-act="delete-workout" style="margin-top:20px">Delete workout</button>
   </main>`;
   if (focusSel) {
@@ -880,8 +883,9 @@ async function finishWorkout(w) {
   w.entries = w.entries.filter((e) => (isLift(e) ? e.sets.length || e.note : !blankCardio(e)));
   w.endedAt = nowIso();
   await saveWorkout(w);
-  const moved = location.hash === '#/workouts' ? null : new Promise((r) => { window.addEventListener('hashchange', r, { once: true }); setTimeout(r, 500); });
-  go('#/workouts');
+  const dest = withBack('#/summary/' + w.id, '#/workouts');
+  const moved = location.hash === dest ? null : new Promise((r) => { window.addEventListener('hashchange', r, { once: true }); setTimeout(r, 500); });
+  go(dest);
   if (moved) await moved; // the route change closes pop-ups, so wait for it before any reveal
   await checkPlaque();
 }
@@ -1720,13 +1724,162 @@ function repPRs(key) {
   return [...best.values()].sort((a, b) => a.reps - b.reps);
 }
 
+// ============================================================
+// Totals shared by the workout summary and the Lifetime tab.
+// "Every rep" counting, like the golden plaque: warmups, drops, myo-rep mini-sets and forced reps all count.
+// ============================================================
+const MAX_SESSION_MIN = 300; // longer than 5 hours from start to Finish = probably logged later; left out of time totals
+function workoutMinutes(w) {
+  if (!w.endedAt) return null;
+  const m = (new Date(w.endedAt) - new Date(w.date)) / 60000;
+  return m >= 1 && m <= MAX_SESSION_MIN ? Math.round(m) : null;
+}
+function setReps(s) { return (s.reps || 0) + (s.drops || []).reduce((a, d) => a + (d.reps || 0), 0) + ((s.myo && s.myo.minis) || []).reduce((a, m) => a + (m.reps || 0), 0) + (s.force ? s.force.reps || 0 : 0); }
+function setVolume(s) {
+  const v = (w, r) => (w > 0 && r > 0 ? w * r : 0);
+  return v(s.weight, s.reps) + (s.drops || []).reduce((a, d) => a + v(d.weight, d.reps), 0)
+    + ((s.myo && s.myo.minis) || []).reduce((a, m) => a + v(s.weight, m.reps), 0) + (s.force ? v(s.weight, s.force.reps) : 0);
+}
+function workoutTotals(w) {
+  const t = { exercises: 0, sets: 0, reps: 0, volume: 0, cardio: 0, minutes: 0, miles: 0, calories: 0 };
+  for (const e of w.entries) {
+    if (isLift(e)) {
+      const sets = e.sets.filter((s) => !isBlank(s));
+      if (sets.length) t.exercises++;
+      t.sets += sets.length;
+      sets.forEach((s) => { t.reps += setReps(s); t.volume += setVolume(s); });
+    } else { t.cardio++; t.minutes += e.minutes || 0; t.miles += e.miles || 0; t.calories += e.calories || 0; }
+  }
+  return t;
+}
+const fmtInt = (n) => Math.round(n).toLocaleString();
+const fmtMiles = (n) => (Math.round(n * 10) / 10).toLocaleString();
+function fmtDuration(min) {
+  if (min === null || min === undefined) return '–';
+  const h = Math.floor(min / 60), m = Math.round(min % 60);
+  return h ? `${h}h ${m}m` : `${m}m`;
+}
+const stat = (label, value, nav) => nav
+  ? `<button class="stat" data-nav="${esc(nav)}"><span class="stat-v">${value}</span><span class="stat-l">${esc(label)}</span></button>`
+  : `<div class="stat"><span class="stat-v">${value}</span><span class="stat-l">${esc(label)}</span></div>`;
+
+// Rep PRs set in this workout: a working set heavier than every earlier workout's best at the same rep count
+// for the same exercise/variant (same rules as the Rep PR table). A rep count with no earlier history isn't a PR.
+function workoutPRs(w) {
+  const out = [];
+  const keys = [...new Set(liftEntries(w).map(entryKey))];
+  for (const key of keys) {
+    const earlier = new Map();
+    for (const o of S.wo.values()) {
+      if (o.id === w.id || !(o.date < w.date || (o.date === w.date && o.createdAt < w.createdAt))) continue;
+      for (const e of liftEntries(o)) if (entryKey(e) === key) for (const s of e.sets.filter(usable)) if (s.reps >= 1) earlier.set(s.reps, Math.max(earlier.get(s.reps) ?? -Infinity, s.weight));
+    }
+    const best = new Map();
+    for (const e of liftEntries(w)) if (entryKey(e) === key) for (const s of e.sets.filter(usable)) if (s.reps >= 1 && s.weight > (best.get(s.reps) ?? -Infinity)) best.set(s.reps, s.weight);
+    for (const [reps, weight] of [...best.entries()].sort((a, b) => a[0] - b[0])) {
+      const prev = earlier.get(reps);
+      if (prev !== undefined && weight > prev) out.push({ key, reps, weight, prev });
+    }
+  }
+  return out;
+}
+
+// ============================================================
+// Workout summary: shown after Finish, and from a finished workout's "View summary"
+// ============================================================
+function renderSummary(id) {
+  const w = S.wo.get(id);
+  const [bh, bl] = backTo('#/workouts', 'Workouts');
+  const t = workoutTotals(w);
+  const mins = workoutMinutes(w);
+  const prs = workoutPRs(w);
+  const title = w.name || (w.type === 'cardio' ? 'Cardio' : 'Workout');
+  const lifts = liftEntries(w).filter((e) => e.sets.some((s) => !isBlank(s)));
+  const cardio = w.entries.filter((e) => !isLift(e));
+  const liftRow = (e) => {
+    const sets = e.sets.filter((s) => !isBlank(s));
+    const work = sets.filter((s) => !isWarmup(s) && s.weight !== null && s.reps !== null);
+    const top = work.reduce((b, s) => (!b || s.weight > b.weight || (s.weight === b.weight && s.reps > b.reps) ? s : b), null);
+    const vol = sets.reduce((a, s) => a + setVolume(s), 0);
+    return `<div class="sum-row"><div class="grow"><div class="sum-name">${esc(entryName(e))}</div>
+      <div class="sum-sub">${plural(sets.length, 'set')}${top ? ` · top set ${esc(fmtNum(top.weight))} × ${top.reps}` : ''}</div></div>
+      <div class="sum-num">${vol ? fmtInt(vol) + ' lb' : ''}</div></div>`;
+  };
+  const cardioRow = (e) => `<div class="sum-row"><div class="grow"><div class="sum-name">${esc(entryName(e))}</div>
+      <div class="sum-sub">${[e.minutes !== null ? `${fmtNum(e.minutes)} min` : '', e.miles !== null ? `${fmtNum(e.miles)} mi` : '', e.calories !== null ? `${fmtNum(e.calories)} cal` : ''].filter(Boolean).join(' · ')}</div></div></div>`;
+  const stats = w.type === 'cardio' && !lifts.length
+    ? [stat('Duration', fmtDuration(mins)), stat('Cardio', `${fmtInt(t.minutes)} min`), stat('Distance', `${fmtMiles(t.miles)} mi`), stat('Calories', fmtInt(t.calories))]
+    : [stat('Duration', fmtDuration(mins)), stat('Exercises', t.exercises), stat('Sets', t.sets), stat('Reps', fmtInt(t.reps))];
+  app.innerHTML = topbar('Summary', bh, bl) + `<main>
+    <section class="card sum-card">
+      <div class="sum-head"><h2>${esc(title)}</h2><div class="sum-sub">${esc(longDate(w.date))} · ${esc(timeOf(w.date))}${w.endedAt ? '–' + esc(timeOf(w.endedAt)) : ''}</div></div>
+      ${t.volume ? `<div class="sum-hero"><span class="stat-v">${fmtInt(t.volume)} lb</span><span class="stat-l">Weight lifted</span></div>` : ''}
+      <div class="stats">${stats.join('')}</div>
+      ${prs.length ? `<div class="sum-section">Rep PRs</div>${prs.map((r) => `<div class="sum-row pr"><div class="grow"><div class="sum-name">${esc(keyName(r.key))}</div>
+        <div class="sum-sub">${esc(fmtNum(r.weight))} lb × ${r.reps} · was ${esc(fmtNum(r.prev))} lb</div></div><div class="sum-num">+${esc(fmtNum(r.weight - r.prev))} lb</div></div>`).join('')}` : ''}
+      ${lifts.length ? `<div class="sum-section">Exercises</div>${lifts.map(liftRow).join('')}` : ''}
+      ${cardio.length ? `<div class="sum-section">Cardio</div>${cardio.map(cardioRow).join('')}` : ''}
+      ${!lifts.length && !cardio.length ? '<div class="empty">Nothing was logged in this workout.</div>' : ''}
+    </section>
+    <button class="primary block" data-nav="${esc(bh)}" style="padding:14px;margin-top:12px">Done</button>
+  </main>`;
+}
+
+// ============================================================
+// Progress → Lifetime: all-time totals from finished workouts (Settings → Lifetime totals)
+// ============================================================
+function lifetimeTotals() {
+  const done = [...S.wo.values()].filter((w) => w.endedAt).sort((a, b) => a.date.localeCompare(b.date));
+  const t = { workouts: done.length, days: new Set(done.map((w) => dayKey(new Date(w.date)))).size, minutes: 0, timed: 0, sets: 0, reps: 0, volume: 0, cardioMin: 0, miles: 0, calories: 0, first: done.length ? done[0].date : null, top: null, heaviest: null };
+  const setsBy = new Map();
+  for (const w of done) {
+    const m = workoutMinutes(w); if (m !== null) { t.minutes += m; t.timed++; }
+    const wt = workoutTotals(w);
+    t.sets += wt.sets; t.reps += wt.reps; t.volume += wt.volume; t.cardioMin += wt.minutes; t.miles += wt.miles; t.calories += wt.calories;
+    for (const e of liftEntries(w)) {
+      const sets = e.sets.filter((s) => !isBlank(s));
+      if (sets.length) setsBy.set(e.exerciseId, (setsBy.get(e.exerciseId) || 0) + sets.length);
+      for (const s of sets) if (!isWarmup(s) && s.weight > 0 && s.reps > 0 && (!t.heaviest || s.weight > t.heaviest.weight)) t.heaviest = { weight: s.weight, reps: s.reps, e, w };
+    }
+  }
+  const top = [...setsBy.entries()].sort((a, b) => b[1] - a[1])[0];
+  if (top) t.top = { name: (S.ex.get(top[0]) || {}).name || '(deleted exercise)', sets: top[1] };
+  return t;
+}
+function renderLifetime(head) {
+  const t = lifetimeTotals();
+  if (!t.workouts) { app.innerHTML = head + `<div class="empty">Finish a workout and your lifetime totals start adding up here.</div></main>`; return; }
+  const stats = [
+    stat('Workouts', fmtInt(t.workouts), '#/workouts'), stat('Days trained', fmtInt(t.days)),
+    stat('Time training', t.timed ? fmtDuration(t.minutes) : '–'), stat('Sets', fmtInt(t.sets)),
+    stat('Reps', fmtInt(t.reps)), stat('Cardio', t.cardioMin ? fmtDuration(t.cardioMin) : '–'),
+    stat('Cardio distance', `${fmtMiles(t.miles)} mi`), stat('Calories (cardio)', fmtInt(t.calories))
+  ];
+  if (SETTINGS.weighHome) stats.push(stat('Weigh-ins', fmtInt(S.wi.size)));
+  app.innerHTML = head + `
+    <section class="card sum-card">
+      <div class="sum-hero"><span class="stat-v">${fmtInt(t.volume)} lb</span><span class="stat-l">Weight lifted since ${esc(new Date(t.first).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }))}</span></div>
+      <div class="stats">${stats.join('')}</div>
+      ${t.top || t.heaviest ? '<div class="sum-section">Records</div>' : ''}
+      ${t.top ? `<div class="sum-row"><div class="grow"><div class="sum-name">Most-trained exercise</div><div class="sum-sub">${esc(t.top.name)}</div></div><div class="sum-num">${plural(t.top.sets, 'set')}</div></div>` : ''}
+      ${t.heaviest ? `<button class="sum-row as-btn" data-nav="${esc(withBack('#/workout/' + t.heaviest.w.id, '#/progress'))}"><div class="grow"><div class="sum-name">Heaviest set</div><div class="sum-sub">${esc(entryName(t.heaviest.e))} · ${esc(shortDate(t.heaviest.w.date))}</div></div><div class="sum-num">${esc(fmtNum(t.heaviest.weight))} × ${t.heaviest.reps}</div></button>` : ''}
+    </section>
+    <p class="faint small" style="margin:10px 4px 0">Finished workouts only. Reps and weight count every rep: warmups, drops, myo-rep mini-sets and forced reps. Time counts start to Finish; sessions over 5 hours are left out.</p>
+  </main>`;
+}
+
+// Progress tabs: Lifts always; Body weight and Lifetime only when switched on in Settings.
+function progTabs() {
+  return [['lifts', 'Lifts'], SETTINGS.weighHome && ['weight', 'Body weight'], SETTINGS.lifetime && ['lifetime', 'Lifetime']].filter(Boolean);
+}
 function renderProgress() {
-  const tab = META.progTab === 'weight' ? 'weight' : 'lifts';
+  const tabs = progTabs();
+  const tab = tabs.some(([id]) => id === META.progTab) ? META.progTab : 'lifts';
   const head = topbar('Progress', '#/', 'Home') + `<main>
-    <div class="seg" role="group" aria-label="Progress section">
-      <button data-act="prog-tab" data-tab="lifts" class="${tab === 'lifts' ? 'on' : ''}">Lifts</button>
-      <button data-act="prog-tab" data-tab="weight" class="${tab === 'weight' ? 'on' : ''}">Body weight</button></div>`;
+    ${tabs.length > 1 ? `<div class="seg" role="group" aria-label="Progress section" style="grid-template-columns:repeat(${tabs.length},1fr)">
+      ${tabs.map(([id, label]) => `<button data-act="prog-tab" data-tab="${id}" class="${tab === id ? 'on' : ''}">${label}</button>`).join('')}</div>` : ''}`;
   if (tab === 'weight') return renderWeightProgress(head);
+  if (tab === 'lifetime') return renderLifetime(head);
   const combos = liftCombos();
   if (!combos.length) { app.innerHTML = head + `<div class="empty">Log some working sets and your progress charts will show up here.</div></main>`; return; }
   let key = META.progressKey ? normKey(META.progressKey) : null;
@@ -2043,10 +2196,12 @@ function renderSettings(msg) {
       <label class="toggle-row"><span class="grow"><span class="t-label">Weekly streak</span><span class="t-hint">Weeks in a row with at least one workout, shown on the home screen</span></span>
         <input type="checkbox" class="switch" data-pref="showStreak"${META.showStreak ? ' checked' : ''}></label>
     </div>
-    <div class="section-label">Body weight</div>
+    <div class="section-label">Tracking</div>
     <div class="card">
-      <label class="toggle-row"><span class="grow"><span class="t-label">Weigh-in on home screen</span><span class="t-hint">Quick weigh-in and a daily reminder. Charts are under Progress → Body weight.</span></span>
+      <label class="toggle-row"><span class="grow"><span class="t-label">Body weight tracking</span><span class="t-hint">Turns weigh-ins and body weight charts on or off across the app. Weigh-ins you've logged are kept.</span></span>
         <input type="checkbox" class="switch" data-setting="weighHome"${SETTINGS.weighHome ? ' checked' : ''}></label>
+      <label class="toggle-row"><span class="grow"><span class="t-label">Lifetime totals</span><span class="t-hint">A Lifetime tab in Progress with your all-time totals.</span></span>
+        <input type="checkbox" class="switch" data-setting="lifetime"${SETTINGS.lifetime ? ' checked' : ''}></label>
     </div>
     <div class="section-label">Fields to show</div>
     <div class="card">
@@ -2145,7 +2300,7 @@ app.addEventListener('click', async (e) => {
     if (ok) renderHome();
     return;
   }
-  if (act === 'weigh-open') { META.progTab = 'weight'; saveMeta(); return go('#/progress'); }
+  if (act === 'weigh-open') { if (SETTINGS.weighHome) META.progTab = 'weight'; saveMeta(); return go('#/progress'); }
   if (act === 'cal-prev') { calOffset--; return renderHome(); }
   if (act === 'cal-next') { calOffset = Math.min(0, calOffset + 1); return renderHome(); }
   // preference taps: update the screen first, then save in the background
@@ -2255,5 +2410,5 @@ boot().catch((err) => { app.innerHTML = `<div class="empty">Something went wrong
 // for automated testing
 window.__liftlog = {
   S, get SETTINGS() { return SETTINGS; }, get META() { return META; }, progressPoints, repPRs, doMerge, undoMerge, loadAll,
-  backupState, vetName, route, APP_VERSION, liftedTotal, repsToPlaque, plaqueUnlocked, checkPlaque, saveWeighIn, entryKey, keyName, pendingEntry
+  backupState, vetName, route, APP_VERSION, liftedTotal, repsToPlaque, workoutTotals, workoutPRs, lifetimeTotals, plaqueUnlocked, checkPlaque, saveWeighIn, entryKey, keyName, pendingEntry
 };

@@ -49,7 +49,7 @@ async def main():
         await L("""(async (lib) => { const o = indexedDB.open('liftlog'); await new Promise(r => o.onsuccess = r); const d = o.result;
           const t = d.transaction(['exercises'], 'readwrite'); lib.forEach(e => t.objectStore('exercises').put(e)); await new Promise(r => t.oncomplete = r); d.close(); })""" .replace('(async (lib)', '(async (lib)') + f"({json.dumps(LIB)})")
         await pg.reload(); await pg.wait_for_timeout(1000)
-        check('app is v0.8.1', await L('window.__liftlog.APP_VERSION') == 'v0.8.1')
+        check('app is v0.9.0', await L('window.__liftlog.APP_VERSION') == 'v0.9.0')
         await L("location.hash = '#/'"); await pg.wait_for_timeout(200)
         await pg.locator('[data-act="start-workout"]').click(); await pg.locator('.sheet button', has_text='Weights').first.click(); await pg.wait_for_timeout(300)
         step = lambda: L("(() => { const s = document.querySelector('.sheet[data-picker]'); return s ? (s.dataset.step || 'search') : null; })()")
