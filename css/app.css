@@ -366,3 +366,36 @@ html[data-theme="afterhours"] { --m1: #3d1250; --m2: #f2a8e0; --m3: #a03a9a; --m
 .reveal-note { display: block; margin-top: 8px; font-size: 13px; font-style: italic; }
 @media (prefers-reduced-motion: reduce) { .plaque::after { animation: none; display: none; } }
 .home-head .gold-head .plaque, .home-head .gold-head .metal { font-size: inherit; color: transparent; }
+
+/* ---------- v0.9: workout summary + lifetime totals ---------- */
+.sum-card { padding: 16px; }
+.sum-head h2 { margin: 0; font-size: 20px; }
+.sum-sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.sum-hero { display: flex; flex-direction: column; align-items: center; padding: 16px 0 12px; }
+.sum-hero .stat-v { font-size: 32px; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.stat { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; background: var(--field); border: 1px solid var(--line); border-radius: 12px; text-align: left; font: inherit; color: inherit; }
+.stat-v { font-size: 20px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.stat-l { font-size: 12px; color: var(--muted); }
+.sum-section { margin: 18px 0 4px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.sum-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+.sum-row.as-btn { width: 100%; background: none; border-left: 0; border-right: 0; border-bottom: 0; border-radius: 0; font: inherit; color: inherit; text-align: left; }
+.sum-name { font-weight: 600; }
+.sum-num { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 14px; white-space: nowrap; }
+.sum-row.pr .sum-num { color: var(--ok); font-weight: 600; }
+.sum-time { display: flex; justify-content: space-between; align-items: baseline; margin-top: 6px; font-size: 15px; }
+.sum-time b { font-size: 17px; font-variant-numeric: tabular-nums; }
+.sum-ex { margin-top: 18px; }
+.sum-ex .sum-name { margin-bottom: 6px; }
+.sum-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.sum-table th { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.sum-table td { padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.sum-table .c-set { width: 34px; color: var(--muted); }
+.sum-table .c-num { text-align: right; white-space: nowrap; }
+.sum-table th.c-num { text-align: right; }
+.sum-table .c-type { color: var(--muted); }
+.sum-table tr.warm td { color: var(--muted); }
+.sum-table tr.drop td { padding-top: 3px; color: var(--muted); }
+.sum-table .sub-x { color: var(--muted); font-size: 12px; }
+.pr-pill { display: inline-block; padding: 0 5px; border-radius: 6px; border: 1px solid var(--ok); color: var(--ok); font-size: 11px; font-weight: 700; letter-spacing: .03em; }
+.sum-note { margin-top: 6px; font-size: 13px; color: var(--muted); font-style: italic; white-space: pre-wrap; }
