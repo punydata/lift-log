@@ -43,7 +43,7 @@ async def main():
         async def nav(h): await L(f"location.hash = '{h}'"); await pg.wait_for_timeout(250)
         async def tabs(): return await L("[...document.querySelectorAll('[data-act=prog-tab]')].map(b => b.textContent)")
         await pg.goto(APP); await pg.wait_for_timeout(900)
-        check('app is v0.9.1', await L('window.__liftlog.APP_VERSION') == 'v0.9.1')
+        check('app is v0.9.2', await L('window.__liftlog.APP_VERSION') == 'v0.9.2')
         check('defaults: body weight tracking on, lifetime totals on', await L("window.__liftlog.SETTINGS.weighHome && window.__liftlog.SETTINGS.lifetime"))
         for s_, r in [('exercises', EX), ('activities', ACT), ('workouts', WOS), ('weighins', WI)]: await put(s_, r)
         await nav('#/'); await pg.reload(); await pg.wait_for_timeout(900)
@@ -68,6 +68,8 @@ async def main():
         body = await pg.locator('main').inner_text()
         check('Lifetime tab shows weight, heaviest set and most-trained', '4,725 lb' in body and 'Heaviest set' in body and '190 × 5' in body and 'Bench Press' in body, body[:300])
         check('Lifetime shows weigh-ins while tracking is on', 'Weigh-ins' in body)
+        check('Lifetime: weight lifted is a regular tile, not a headline', await pg.locator('.sum-hero').count() == 0
+              and await L("[...document.querySelectorAll('.stat')].some(s => s.innerText.includes('Weight lifted') && s.innerText.includes('4,725 lb'))"))
         await pg.screenshot(path=f'{SHOTS}/lifetime.png', full_page=True)
         await pg.locator('.stat', has_text='Workouts').click(); await pg.wait_for_timeout(200)
         check('tap Workouts tile → workout list', await L('location.hash') == '#/workouts')

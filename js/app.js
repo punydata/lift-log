@@ -8,7 +8,7 @@ import { buildExportZip, readImportFile, planImport } from './backup.js';
 // ============================================================
 const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map(), wi: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.9.1';
+const APP_VERSION = 'v0.9.2';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
@@ -1880,13 +1880,13 @@ function renderLifetime(head) {
   const stats = [
     stat('Workouts', fmtInt(t.workouts), '#/workouts'), stat('Days trained', fmtInt(t.days)),
     stat('Time training', t.timed ? fmtDuration(t.minutes) : '–'), stat('Sets', fmtInt(t.sets)),
-    stat('Reps', fmtInt(t.reps)), stat('Cardio', t.cardioMin ? fmtDuration(t.cardioMin) : '–'),
+    stat('Reps', fmtInt(t.reps)), stat('Weight lifted', `${fmtInt(t.volume)} lb`), stat('Cardio', t.cardioMin ? fmtDuration(t.cardioMin) : '–'),
     stat('Cardio distance', `${fmtMiles(t.miles)} mi`), stat('Calories (cardio)', fmtInt(t.calories))
   ];
   if (SETTINGS.weighHome) stats.push(stat('Weigh-ins', fmtInt(S.wi.size)));
   app.innerHTML = head + `
     <section class="card sum-card">
-      <div class="sum-hero"><span class="stat-v">${fmtInt(t.volume)} lb</span><span class="stat-l">Weight lifted since ${esc(new Date(t.first).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }))}</span></div>
+      <div class="sum-sub">Since your first workout on ${esc(new Date(t.first).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }))}</div>
       <div class="stats">${stats.join('')}</div>
       ${t.top || t.heaviest ? '<div class="sum-section">Records</div>' : ''}
       ${t.top ? `<div class="sum-row"><div class="grow"><div class="sum-name">Most-trained exercise</div><div class="sum-sub">${esc(t.top.name)}</div></div><div class="sum-num">${plural(t.top.sets, 'set')}</div></div>` : ''}
