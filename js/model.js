@@ -72,8 +72,25 @@ export function normalizeEntry(e) {
     return { id: e.id || uid(), kind: 'cardio', activityId: e.activityId || null, minutes: intOrNull(e.minutes), miles: numOrNull(e.miles), calories: intOrNull(e.calories), note: String(e.note ?? '') };
   }
   return { id: e.id || uid(), kind: 'lift', exerciseId: e.exerciseId || null, variantId: e.variantId || null,
-    subvariantId: e.subvariantId || null, machineId: e.machineId || null, note: String(e.note ?? ''), sets: (e.sets || []).map(normalizeSet) };
+    subvariantId: e.subvariantId || null, machineId: e.machineId || null, note: String(e.note ?? ''), sets: (e.sets || []).map(normalizeSet),
+    incline: normalizeIncline(e.incline) };
 }
+// Incline grade (v0.10): one per exercise entry. unit 'deg' = degrees (0–90), 'setting' = a numbered bench/machine position (0–99).
+// Values go to the nearest half. Out-of-range values are dropped. null when nothing was chosen.
+export const INCLINE_UNITS = ['deg', 'setting'];
+export function inclineValue(v, unit) {
+  const n = numOrNull(v);
+  if (n === null) return null;
+  const r = Math.round(n * 2) / 2;
+  const max = unit === 'setting' ? 99 : 90;
+  return r >= 0 && r <= max ? r : null;
+}
+export function normalizeIncline(x) {
+  if (!x || typeof x !== 'object' || !INCLINE_UNITS.includes(x.unit)) return null; // unknown unit: can't tell what the number meant
+  return { value: inclineValue(x.value, x.unit), unit: x.unit };
+}
+// A name counts as an incline when it has the word "incline" (or "inclined"/"inclines"); "Decline" doesn't match.
+export const hasInclineWord = (name) => nameWords(name).some((w) => w === 'incline' || w === 'inclined');
 export function normalizeWorkout(w) {
   const created = w.createdAt || w.date || nowIso();
   return {
