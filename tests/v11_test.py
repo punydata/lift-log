@@ -1,4 +1,5 @@
-# v0.11.0: release notes in Settings, and the update banner (See the release notes / Dismiss).
+# v0.11.0: release notes and the update banner (See the release notes / Dismiss).
+# v0.11.1: Settings has a Release notes button that opens the full list on its own screen.
 import asyncio, functools, http.server, threading, shutil, os, json
 from playwright.async_api import async_playwright
 SRC = '/home/claude/lift-log'; ROOT = '/tmp/srv11'; SHOTS = '/home/claude/tests/shots11'
@@ -31,24 +32,35 @@ async def main():
         heads = lambda sel: L(f"[...document.querySelectorAll('{sel} .rn-head b')].map(x => x.textContent)")
 
         await pg.goto(APP); await pg.wait_for_timeout(900)
-        check('app is v0.11.0', await L('window.__liftlog.APP_VERSION') == 'v0.11.0')
+        check('app is v0.11.1', await L('window.__liftlog.APP_VERSION') == 'v0.11.1')
         cv = await L("(() => { const c = window.__liftlog.cmpVer; return [c('v0.10.0','v0.9.2') > 0, c('v0.7.3','v0.7.10') < 0, c('v0.11.0','v0.11.0') === 0]; })()")
         check('versions compare as numbers (v0.10 > v0.9, v0.7.3 < v0.7.10)', all(cv), cv)
         notes = await L('window.__liftlog.RELEASE_NOTES.map(n => n.v)')
-        check('release notes are newest first and start at this version', notes[0] == 'v0.11.0' and notes == sorted(notes, key=lambda v: [int(x) for x in v[1:].split('.')], reverse=True), notes)
+        check('release notes are newest first and start at this version', notes[0] == 'v0.11.1' and notes == sorted(notes, key=lambda v: [int(x) for x in v[1:].split('.')], reverse=True), notes)
 
         # ---------- brand-new user ----------
         check('new user: no update banner', await banner() == 0)
-        check('new user: current version remembered', await L('window.__liftlog.META.lastVersion') == 'v0.11.0')
+        check('new user: current version remembered', await L('window.__liftlog.META.lastVersion') == 'v0.11.1')
 
         # ---------- Settings → Release notes ----------
         await nav('#/settings')
+        check('Settings: no open list of notes any more', await pg.locator('main .notes-card').count() == 0)
+        btn = pg.locator('#release-notes')
+        check('Settings: a Release notes button near the bottom (above the version line)', await btn.count() == 1
+              and await L("document.getElementById('release-notes').nextElementSibling.tagName") == 'P', await btn.count())
+        check('button says Release notes and the latest version', 'Release notes' in await btn.inner_text() and 'v0.11.1' in await btn.inner_text())
+        await pg.screenshot(path=SHOTS + '/settings_button.png')
+        await btn.click(); await pg.wait_for_timeout(300)
+        check('button opens the Release notes screen', await L('location.hash') == '#/notes' and await L("document.querySelector('.topbar h1').textContent") == 'Release notes')
+        check('…opened at the top', await L('window.scrollY') == 0)
         hs = await heads('.notes-card')
-        check('Settings has a Release notes section at the bottom', await L("(() => { const x = document.getElementById('release-notes'); return !!x && !x.nextElementSibling.nextElementSibling.nextElementSibling; })()"))
-        check('every version listed, v0.11.0 to v0.5.3', hs == notes, hs)
-        txt = (await pg.locator('#release-notes + .notes-card').inner_text()).lower()
+        check('every version listed, v0.11.1 to v0.5.3', hs == notes, hs)
+        await pg.screenshot(path=SHOTS + '/notes_page.png')
+        txt = (await pg.locator('.notes-card').inner_text()).lower()
         check('notes mention incline, summary, cardio, weigh-ins', all(k in txt for k in ['incline', 'summary', 'cardio', 'weigh-in']))
         check('hidden unlock not mentioned before it is earned', 'plaque' not in txt and '1,000,000' not in txt)
+        await pg.locator('.topbar [data-nav]').click(); await pg.wait_for_timeout(250)
+        check('‹ Settings goes back to Settings', await L('location.hash') == '#/settings')
 
         # ---------- existing user, first time on a version with notes (came from v0.10.0) ----------
         await put('exercises', EX); await set_last(None); await reload()
@@ -59,15 +71,12 @@ async def main():
         await pg.locator('[data-ub="notes"]').click(); await pg.wait_for_timeout(300)
         check('banner closes', await banner() == 0)
         hs = await heads('.sheet')
-        check('notes shown only for what is new since v0.10.0 (just v0.11.0)', hs == ['v0.11.0'], hs)
+        check('notes shown only for what is new since v0.10.0 (v0.11.1, v0.11.0)', hs == ['v0.11.1', 'v0.11.0'], hs)
         st = await sheet_text()
         check('sheet offers "See all release notes" and "Dismiss"', 'See all release notes' in st and 'Dismiss' in st)
         await pg.screenshot(path=SHOTS + '/whats_new.png')
         await pg.locator('[data-wn="all"]').click(); await pg.wait_for_timeout(400)
-        check('See all release notes opens Settings', (await L('location.hash')).startswith('#/settings'))
-        top = await L("document.getElementById('release-notes').getBoundingClientRect().top")
-        check('…scrolled to the Release notes section', 0 <= top < 200, top)
-        await pg.screenshot(path=SHOTS + '/settings_notes.png')
+        check('See all release notes opens the Release notes screen', await L('location.hash') == '#/notes' and len(await heads('.notes-card')) == len(notes))
         await reload()
         check('after that, no banner on the next launch', await banner() == 0)
 
@@ -76,13 +85,13 @@ async def main():
         check('v0.7.3 → banner', await banner() == 1)
         await pg.locator('[data-ub="dismiss"]').click(); await pg.wait_for_timeout(200)
         check('Dismiss closes the banner, no notes', await banner() == 0 and await sheet_text() == '')
-        check('version remembered', await L('window.__liftlog.META.lastVersion') == 'v0.11.0')
+        check('version remembered', await L('window.__liftlog.META.lastVersion') == 'v0.11.1')
         await set_last('v0.7.3'); await reload()
         await pg.locator('[data-ub="notes"]').click(); await pg.wait_for_timeout(300)
         hs = await heads('.sheet')
-        check('notes since v0.7.3: v0.11.0 … v0.8.0, not v0.7.3', hs == ['v0.11.0', 'v0.10.0', 'v0.9.2', 'v0.8.1', 'v0.8.0'], hs)
+        check('notes since v0.7.3: v0.11.1 … v0.8.0, not v0.7.3', hs == ['v0.11.1', 'v0.11.0', 'v0.10.0', 'v0.9.2', 'v0.8.1', 'v0.8.0'], hs)
         await pg.locator('[data-wn="dismiss"]').click(); await pg.wait_for_timeout(200)
-        check('Dismiss closes the notes and stays put', await sheet_text() == '' and not (await L('location.hash')).startswith('#/settings'))
+        check('Dismiss closes the notes and stays put', await sheet_text() == '' and await L('location.hash') == '#/')
 
         # ---------- update arrives while the app is open (old copy's banner reloads) ----------
         await nav('#/workouts')
@@ -91,7 +100,7 @@ async def main():
         async with pg.expect_navigation(): await pg.locator('[data-ub="notes"]').click()
         await pg.wait_for_timeout(1000)
         hs = await heads('.sheet')
-        check('"See the release notes" reloads, then shows notes since v0.9.2', hs == ['v0.11.0', 'v0.10.0'], hs)
+        check('"See the release notes" reloads, then shows notes since v0.9.2', hs == ['v0.11.1', 'v0.11.0', 'v0.10.0'], hs)
         check('…on the same screen as before', (await L('location.hash')) == '#/workouts')
         check('…and no extra banner', await banner() == 0)
         await pg.locator('[data-wn="dismiss"]').click()
@@ -100,7 +109,7 @@ async def main():
         async with pg.expect_navigation(): await pg.locator('[data-ub="dismiss"]').click()
         await pg.wait_for_timeout(1000)
         check('"Dismiss" reloads quietly: no notes, no banner', await sheet_text() == '' and await banner() == 0)
-        check('…version remembered', await L('window.__liftlog.META.lastVersion') == 'v0.11.0')
+        check('…version remembered', await L('window.__liftlog.META.lastVersion') == 'v0.11.1')
 
         # ---------- never lose typed text ----------
         await nav('#/library'); await pg.fill('#new-ex', 'Squat')
@@ -116,7 +125,7 @@ async def main():
         v = await L("""(async () => { const sw = navigator.serviceWorker.controller; if (!sw) return 'no controller';
             const ch = new MessageChannel(); const p = new Promise(r => ch.port1.onmessage = e => r(e.data.version)); sw.postMessage({ type: 'version' }, [ch.port2]);
             return await Promise.race([p, new Promise(r => setTimeout(() => r('timeout'), 2000))]); })()""")
-        check('service worker answers with its version (so an already-fresh page shows no reload banner)', v == 'v0.11.0', v)
+        check('service worker answers with its version (so an already-fresh page shows no reload banner)', v == 'v0.11.1', v)
 
         # ---------- golden plaque notes only once earned ----------
         big = [{'id': 'wbig', 'type': 'weights', 'name': '', 'date': '2026-11-01T14:00:00.000Z', 'endedAt': '2026-11-01T15:00:00.000Z', 'createdAt': T, 'updatedAt': T,
@@ -124,8 +133,8 @@ async def main():
                              'sets': [{'id': 'sbig', 'weight': 1000000, 'reps': 1, 'types': [], 'rom': None, 'rpe': None, 'drops': [], 'myo': {'target': None, 'minis': []}, 'force': None}]}]}]
         await put('workouts', big); await reload()
         if await pg.locator('.sheet button', has_text='Nice').count(): await pg.locator('.sheet button', has_text='Nice').click(); await pg.wait_for_timeout(200)
-        await nav('#/settings')
-        txt = (await pg.locator('#release-notes + .notes-card').inner_text()).lower()
+        await nav('#/notes')
+        txt = (await pg.locator('.notes-card').inner_text()).lower()
         check('once earned, the plaque appears in the v0.8.0 notes', 'golden plaque' in txt)
 
         check('no page errors', not errs, errs)

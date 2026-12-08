@@ -1,4 +1,4 @@
-# v0.11.0: incline grade (Settings → Advanced → Incline grade, off by default).
+# v0.10.0: incline grade (Settings → Advanced → Incline grade, off by default).
 # One grade per exercise entry, in degrees or as a numbered setting, pre-filled from last time,
 # shown in the workout, the Last 3 sessions panel, the summary and the backup.
 import asyncio, functools, http.server, threading, shutil, os, json
@@ -43,7 +43,7 @@ async def main():
         rows = lambda: L("document.querySelectorAll('.entry .incline-row').length")
 
         await pg.goto(APP); await pg.wait_for_timeout(900)
-        check('app is v0.11.0', await L('window.__liftlog.APP_VERSION') == 'v0.11.0')
+        check('app is v0.11.1', await L('window.__liftlog.APP_VERSION') == 'v0.11.1')
         check('Incline grade is off by default', await L('window.__liftlog.SETTINGS.incline') is False)
         await put('exercises', EX); await put('workouts', [W1])
         await nav('#/'); await pg.reload(); await pg.wait_for_timeout(900)

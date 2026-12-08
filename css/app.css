@@ -414,7 +414,7 @@ html[data-theme="afterhours"] { --m1: #3d1250; --m2: #f2a8e0; --m3: #a03a9a; --m
 .update-banner .ub-actions button { padding: 10px 12px; font-size: 15px; border-radius: 10px; border: 0; }
 .update-banner [data-ub="notes"] { background: var(--card); color: var(--text); font-weight: 600; }
 .update-banner [data-ub="dismiss"] { background: transparent; color: var(--accent-ink); border: 1px solid currentColor; }
-#release-notes { scroll-margin-top: 72px; }
+#release-notes { margin-top: 0; }
 .notes-card .rn + .rn { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
 .notes-card .rn-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .notes-card .rn-title { font-weight: 600; }
