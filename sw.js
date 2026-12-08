@@ -2,7 +2,7 @@
 // Bump VERSION whenever app files change so phones pick up the update.
 importScripts('./js/env.js');
 const ENV = self.LIFTLOG_ENV;
-const VERSION = 'v0.10.0';
+const VERSION = 'v0.11.0';
 const CACHE = ENV.CACHE_PREFIX + VERSION;
 const FILES = [
   './',
@@ -16,6 +16,7 @@ const FILES = [
   './js/model.js',
   './js/zip.js',
   './js/backup.js',
+  './js/notes.js',
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png'
@@ -35,6 +36,11 @@ self.addEventListener('activate', (event) => {
       .then((keys) => Promise.all(keys.filter((k) => mine(k) && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
+});
+
+// The page asks which version this worker serves, so it can tell whether it's already up to date.
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'version' && event.ports[0]) event.ports[0].postMessage({ version: VERSION });
 });
 
 // Network first (so updates arrive when online), fall back to the saved copy when offline.

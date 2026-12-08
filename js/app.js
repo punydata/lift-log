@@ -1,6 +1,7 @@
 import * as db from './db.js';
 import { findNameMatches, normalizeWorkout, normalizeExercise, startOfWeek, dayKey, addDays, weeklyStreak, nameKey, nowIso, isMachineVariant, trendSeries, weeklyRate, dayNum, TREND_ALPHA, hasInclineWord, inclineValue } from './model.js';
 import { buildExportZip, readImportFile, planImport } from './backup.js';
+import { RELEASE_NOTES } from './notes.js';
 
 // ============================================================
 // State: everything is loaded into memory at start; every change is
@@ -8,7 +9,7 @@ import { buildExportZip, readImportFile, planImport } from './backup.js';
 // ============================================================
 const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map(), wi: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.10.0';
+const APP_VERSION = 'v0.11.0';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
@@ -42,7 +43,7 @@ const ADVANCED_LABELS = [
 ];
 let SETTINGS = { ...DEFAULT_SETTINGS };
 let META = { lastBackup: null, progressKey: null, chartMode: 'heaviest', theme: 'chalk', weekStart: 'mon', showStreak: true, calView: 'month', libTab: 'exercises',
-  progTab: 'lifts', wRange: '3m', wLines: { actual: true, trend: true }, plaqueOn: true, plaqueSeen: false };
+  progTab: 'lifts', wRange: '3m', wLines: { actual: true, trend: true }, plaqueOn: true, plaqueSeen: false, lastVersion: null };
 async function saveSettings() { await db.put('meta', { key: 'settings', value: SETTINGS }); }
 async function saveMeta() { await db.put('meta', { key: 'meta', value: META }); }
 
@@ -342,7 +343,11 @@ function route() {
   if (view === 'activity' && S.act.has(id)) return renderActivityEdit(id);
   if (view === 'progress') return renderProgress();
   if (view === 'summary' && S.wo.has(id)) return renderSummary(id);
-  if (view === 'settings') return renderSettings();
+  if (view === 'settings') {
+    renderSettings();
+    if (new URLSearchParams(query || '').has('notes')) { const el = document.getElementById('release-notes'); if (el) el.scrollIntoView({ block: 'start' }); }
+    return;
+  }
   return renderHome();
 }
 const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
@@ -2306,6 +2311,8 @@ function renderSettings(msg) {
       <p class="faint small" style="margin:8px 0 0">Reads a Lift Log backup (.zip) or an older CSV export. Nothing on the phone is deleted; you'll see what changes before anything is saved.</p>
       <div id="export-msg" class="small muted" style="margin-top:8px">${msg ? esc(msg) : ''}</div>
     </div>
+    <div class="section-label" id="release-notes">Release notes</div>
+    <div class="card notes-card">${notesHtml(RELEASE_NOTES)}</div>
     <p class="faint small" style="text-align:center;margin-top:24px">Lift Log ${esc(APP_VERSION)}${ENV === 'dev' ? ' · DEV copy (separate data from the real app)' : ''}</p>
   </main>`;
 }
@@ -2445,14 +2452,85 @@ document.addEventListener('touchstart', () => {}, { passive: true });
 // ============================================================
 // Start up
 // ============================================================
-function showUpdateBanner() {
-  if (document.getElementById('update-banner')) return;
-  const el = document.createElement('button');
+// ============================================================
+// Updates and release notes (v0.11)
+// The running copy remembers its version in META.lastVersion. When a newer copy starts up, it shows a
+// banner (See the release notes / Dismiss) and the notes for every version since the last one.
+// If an update lands while the app is open, the old copy shows the banner instead; both buttons
+// reload into the new version, and the new copy picks up the choice from sessionStorage.
+// ============================================================
+const verParts = (v) => String(v || '').replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);
+function cmpVer(a, b) {
+  const x = verParts(a), y = verParts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; }
+  return 0;
+}
+const NOTES_BEFORE = 'v0.10.0'; // the last version without release notes: where existing users are coming from
+const AFTER_UPDATE_KEY = 'liftlog-after-update-' + ENV;
+const noteItems = (n) => n.items.map((x) => (typeof x === 'string' ? { text: x } : x)).filter((x) => !x.unlock || (x.unlock === 'plaque' && plaqueUnlocked()));
+const noteDate = (d) => (d ? new Date(d + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'Before Dec 2026');
+function notesHtml(list) {
+  return list.map((n) => `<section class="rn">
+      <div class="rn-head"><b>${esc(n.v)}</b> <span class="rn-title">${esc(n.title)}</span><span class="rn-date">${esc(noteDate(n.date))}</span></div>
+      <ul>${noteItems(n).map((x) => `<li>${esc(x.text)}</li>`).join('')}</ul></section>`).join('');
+}
+// Versions after `from`, up to the one running now.
+const notesSince = (from) => RELEASE_NOTES.filter((n) => cmpVer(n.v, from) > 0 && cmpVer(n.v, APP_VERSION) <= 0);
+
+function showWhatsNew(from) {
+  const list = notesSince(from);
+  openSheet(`<h3>What's new</h3><div class="notes-card in-sheet">${notesHtml(list.length ? list : RELEASE_NOTES.slice(0, 1))}</div>
+    <div class="stack"><button class="primary block" data-wn="all">See all release notes</button><button class="block" data-wn="dismiss">Dismiss</button></div>`,
+  (e) => {
+    const b = e.target.closest('[data-wn]');
+    if (!b) return;
+    closeSheet();
+    if (b.dataset.wn === 'all') go('#/settings?notes=1');
+  });
+}
+function updateBanner(onPick) {
+  document.getElementById('update-banner')?.remove();
+  const el = document.createElement('div');
   el.id = 'update-banner';
   el.className = 'update-banner';
-  el.textContent = 'Lift Log was updated · Tap to refresh';
-  el.addEventListener('click', () => location.reload());
+  el.setAttribute('role', 'status');
+  el.innerHTML = `<span class="ub-text">Lift Log was updated</span>
+    <span class="ub-actions"><button data-ub="notes">See the release notes</button><button data-ub="dismiss">Dismiss</button></span>`;
+  el.addEventListener('click', (e) => { const b = e.target.closest('[data-ub]'); if (b) onPick(b.dataset.ub, el); });
   document.body.appendChild(el);
+}
+// The new version took over while this (older) copy is on screen: either button reloads into it.
+function showUpdateBanner() {
+  updateBanner(async (choice) => {
+    if (!(await okToLeave())) return; // never lose typed text
+    try { sessionStorage.setItem(AFTER_UPDATE_KEY, choice); } catch (e) { /* the new copy will show its banner instead */ }
+    location.reload();
+  });
+}
+// Runs in the new copy at start-up.
+async function checkVersion() {
+  let choice = null;
+  try { choice = sessionStorage.getItem(AFTER_UPDATE_KEY); sessionStorage.removeItem(AFTER_UPDATE_KEY); } catch (e) { /* ignore */ }
+  let from = META.lastVersion;
+  if (from === APP_VERSION) return;
+  const hasData = S.wo.size > 0 || S.ex.size > 0 || S.act.size > 0 || S.wi.size > 0;
+  if (!from) from = hasData ? NOTES_BEFORE : null; // brand-new users don't need "what's new"
+  META.lastVersion = APP_VERSION; await saveMeta();
+  if (!from || cmpVer(APP_VERSION, from) <= 0) return;
+  if (choice === 'dismiss') return;
+  if (choice === 'notes') return showWhatsNew(from);
+  updateBanner((pick, el) => { el.remove(); if (pick === 'notes') showWhatsNew(from); }); // already running the new version: nothing to reload
+}
+// Which version the active service worker serves (null if it can't say: older workers).
+function workerVersion(timeout = 1500) {
+  return new Promise((resolve) => {
+    const sw = navigator.serviceWorker.controller;
+    if (!sw) return resolve(null);
+    const ch = new MessageChannel();
+    const t = setTimeout(() => resolve(null), timeout);
+    ch.port1.onmessage = (e) => { clearTimeout(t); resolve(e.data && e.data.version || null); };
+    try { sw.postMessage({ type: 'version' }, [ch.port2]); } catch (e) { clearTimeout(t); resolve(null); }
+  });
 }
 
 async function loadAll() {
@@ -2473,7 +2551,7 @@ async function boot() {
   await loadAll();
   applyTheme(META.theme);
   route();
-  checkPlaque().catch(() => {});
+  checkPlaque().catch(() => {}).then(() => checkVersion()).catch(() => {}); // a plaque reveal goes first
   db.requestPersistence();
   try { indexedDB.deleteDatabase('liftlog-test'); localStorage.removeItem('liftlog-test-checks'); } catch (e) { /* ignore */ }
   if ('serviceWorker' in navigator) {
@@ -2482,7 +2560,11 @@ async function boot() {
       // check for a new version whenever the app comes back to the screen
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
     }).catch(() => {});
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) showUpdateBanner(); });
+    navigator.serviceWorker.addEventListener('controllerchange', async () => {
+      if (!hadController) return;
+      if (await workerVersion() === APP_VERSION) return; // this page already runs the new version (it loaded fresh)
+      showUpdateBanner();
+    });
   }
 }
 boot().catch((err) => { app.innerHTML = `<div class="empty">Something went wrong loading your data: ${esc(err.message)}</div>`; });
@@ -2490,5 +2572,5 @@ boot().catch((err) => { app.innerHTML = `<div class="empty">Something went wrong
 // for automated testing
 window.__liftlog = {
   S, get SETTINGS() { return SETTINGS; }, get META() { return META; }, progressPoints, repPRs, doMerge, undoMerge, loadAll,
-  backupState, vetName, route, APP_VERSION, liftedTotal, repsToPlaque, workoutTotals, workoutPRs, lifetimeTotals, plaqueUnlocked, checkPlaque, saveWeighIn, entryKey, keyName, pendingEntry
+  backupState, vetName, route, APP_VERSION, liftedTotal, repsToPlaque, workoutTotals, workoutPRs, lifetimeTotals, plaqueUnlocked, checkPlaque, saveWeighIn, checkVersion, showUpdateBanner, notesSince, cmpVer, RELEASE_NOTES, saveMeta, entryKey, keyName, pendingEntry
 };

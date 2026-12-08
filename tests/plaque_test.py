@@ -41,7 +41,7 @@ async def main():
               const t = d.transaction([s], 'readwrite'); recs.forEach(e => t.objectStore(s).put(e)); await new Promise(r => t.oncomplete = r); d.close(); })""" + f"({json.dumps([store, recs])})")
         sheet_title = lambda: L("(() => { const h = document.querySelector('.sheet h3'); return h ? h.textContent : null; })()")
         await pg.goto(APP); await pg.wait_for_timeout(1000)
-        check('app is v0.10.0', await L('window.__liftlog.APP_VERSION') == 'v0.10.0')
+        check('app is v0.11.0', await L('window.__liftlog.APP_VERSION') == 'v0.11.0')
         check('fresh app: no plaque on home', await pg.locator('.plaque').count() == 0)
         await L("location.hash = '#/settings'"); await pg.wait_for_timeout(200)
         check('fresh app: Settings never mentions it', 'plaque' not in (await pg.locator('main').inner_text()).lower())

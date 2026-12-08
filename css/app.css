@@ -406,3 +406,19 @@ html[data-theme="afterhours"] { --m1: #3d1250; --m2: #f2a8e0; --m3: #a03a9a; --m
 .incline-row input.num { width: 64px; flex: 0 0 auto; text-align: center; }
 .incline-row .seg-inline { margin-left: auto; }
 .history .h-inc, .sum-inc { display: inline-block; padding: 0 6px; border-radius: 6px; background: var(--card2); color: var(--muted); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* v0.11: update banner with two buttons; release notes */
+.update-banner { display: flex; flex-direction: column; gap: 10px; padding: 12px; text-align: left; }
+.update-banner .ub-text { font-weight: 600; }
+.update-banner .ub-actions { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.update-banner .ub-actions button { padding: 10px 12px; font-size: 15px; border-radius: 10px; border: 0; }
+.update-banner [data-ub="notes"] { background: var(--card); color: var(--text); font-weight: 600; }
+.update-banner [data-ub="dismiss"] { background: transparent; color: var(--accent-ink); border: 1px solid currentColor; }
+#release-notes { scroll-margin-top: 72px; }
+.notes-card .rn + .rn { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.notes-card .rn-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.notes-card .rn-title { font-weight: 600; }
+.notes-card .rn-date { margin-left: auto; color: var(--muted); font-size: 13px; }
+.notes-card ul { margin: 6px 0 0; padding-left: 20px; }
+.notes-card li { margin: 4px 0; font-size: 15px; line-height: 1.4; }
+.notes-card.in-sheet { margin-bottom: 14px; }
