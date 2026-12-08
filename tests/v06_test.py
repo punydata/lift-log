@@ -416,7 +416,7 @@ async def main():
         check('zip has all tables', names == sorted(['manifest.json', 'exercises.csv', 'variants.csv', 'activities.csv', 'workouts.csv', 'entries.csv', 'sets.csv', 'segments.csv', 'merges.csv', 'all_sets_flat.csv', 'settings.json', 'subvariants.csv', 'machines.csv', 'weighins.csv']), names)
         check('manifest schema 3', man['schema_version'] == 3)
         check('segments include drop, myo and force', all(k in segs for k in [',drop,', ',myo,', ',force,']))
-        check('flat file has ID columns', 'exercise_id,variant_id,entry_id,set_id,segment_id' in flat.splitlines()[0] and flat.splitlines()[0].endswith('subvariant_id,machine_id'))
+        check('flat file has ID columns', 'exercise_id,variant_id,entry_id,set_id,segment_id' in flat.splitlines()[0] and flat.splitlines()[0].endswith('subvariant_id,machine_id,incline,incline_unit'))
         await L("window.__liftlog.loadAll()"); state_before = await L("""(() => { const L = window.__liftlog; const s = (m) => [...m.values()].sort((a,b) => a.id.localeCompare(b.id));
           return JSON.stringify({ ex: s(L.S.ex), wo: s(L.S.wo), act: s(L.S.act), mg: s(L.S.merges) }); })()""")
         # wipe: fresh database

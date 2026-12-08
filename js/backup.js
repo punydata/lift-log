@@ -59,7 +59,7 @@ const COLS = {
   machines: ['machine_id', 'variant_id', 'exercise_id', 'name', 'hidden', 'created_at', 'updated_at'],
   activities: ['activity_id', 'name', 'hidden', 'created_at', 'updated_at'],
   workouts: ['workout_id', 'type', 'name', 'start_time', 'start_local', 'ended_at', 'created_at', 'updated_at'],
-  entries: ['entry_id', 'workout_id', 'position', 'kind', 'exercise_id', 'variant_id', 'subvariant_id', 'machine_id', 'activity_id', 'minutes', 'miles', 'calories', 'note'],
+  entries: ['entry_id', 'workout_id', 'position', 'kind', 'exercise_id', 'variant_id', 'subvariant_id', 'machine_id', 'activity_id', 'minutes', 'miles', 'calories', 'note', 'incline', 'incline_unit'],
   sets: ['set_id', 'entry_id', 'workout_id', 'position', 'weight', 'reps', 'set_types', 'rom', 'rpe', 'myo_target'],
   segments: ['segment_id', 'set_id', 'entry_id', 'workout_id', 'segment_kind', 'segment_number', 'weight', 'reps'],
   merges: ['merge_id', 'at', 'level', 'source_id', 'target_id', 'undone_at', 'detail_json'],
@@ -67,7 +67,7 @@ const COLS = {
 };
 const FLAT_COLS = ['workout_id', 'workout_date', 'workout_name', 'exercise', 'variant', 'set_number', 'segment_number', 'segment_kind',
   'weight', 'reps', 'set_types', 'myo_target', 'rom', 'rpe', 'exercise_note', 'exercise_id', 'variant_id', 'entry_id', 'set_id', 'segment_id',
-  'subvariant', 'machine', 'subvariant_id', 'machine_id'];
+  'subvariant', 'machine', 'subvariant_id', 'machine_id', 'incline', 'incline_unit'];
 
 // state: { exercises, workouts, activities, merges, settings, prefs, appVersion }
 export function buildExportFiles(state, when = new Date()) {
@@ -91,14 +91,16 @@ export function buildExportFiles(state, when = new Date()) {
         T.entries.push({ entry_id: e.id, workout_id: w.id, position: ei + 1, kind: 'cardio', activity_id: e.activityId, minutes: e.minutes, miles: e.miles, calories: e.calories, note: e.note });
         return;
       }
-      T.entries.push({ entry_id: e.id, workout_id: w.id, position: ei + 1, kind: 'lift', exercise_id: e.exerciseId, variant_id: e.variantId, subvariant_id: e.subvariantId, machine_id: e.machineId, note: e.note });
+      T.entries.push({ entry_id: e.id, workout_id: w.id, position: ei + 1, kind: 'lift', exercise_id: e.exerciseId, variant_id: e.variantId, subvariant_id: e.subvariantId, machine_id: e.machineId, note: e.note,
+        incline: e.incline ? e.incline.value : null, incline_unit: e.incline ? e.incline.unit : '' });
       const ex = exById.get(e.exerciseId);
       const v = ex && e.variantId ? ex.variants.find((x) => x.id === e.variantId) : null;
       const sv = v && e.subvariantId ? (v.subvariants || []).find((x) => x.id === e.subvariantId) : null;
       const mc = v && e.machineId ? (v.machines || []).find((x) => x.id === e.machineId) : null;
       const fbase = { workout_id: w.id, workout_date: localStamp(w.date), workout_name: w.name, exercise: ex ? ex.name : '', variant: v ? v.name : '',
         exercise_note: e.note, exercise_id: e.exerciseId, variant_id: e.variantId, entry_id: e.id,
-        subvariant: sv ? sv.name : '', machine: mc ? mc.name : '', subvariant_id: e.subvariantId, machine_id: e.machineId };
+        subvariant: sv ? sv.name : '', machine: mc ? mc.name : '', subvariant_id: e.subvariantId, machine_id: e.machineId,
+        incline: e.incline ? e.incline.value : null, incline_unit: e.incline ? e.incline.unit : '' };
       const sets = e.sets.filter((s) => s.weight !== null || s.reps !== null);
       if (!sets.length && e.note) flat.push(fbase);
       sets.forEach((s, si) => {
@@ -195,7 +197,8 @@ export function fromZipFiles(files) {
     const e = r.kind === 'cardio'
       ? { id: need(r.entry_id, where), kind: 'cardio', activityId: optId(r.activity_id, where), minutes: int(r.minutes), miles: num(r.miles), calories: int(r.calories), note: r.note, _pos: int(r.position) }
       : { id: need(r.entry_id, where), kind: 'lift', exerciseId: optId(r.exercise_id, where), variantId: optId(r.variant_id, where),
-        subvariantId: optId(r.subvariant_id, where), machineId: optId(r.machine_id, where), note: r.note, sets: [], _pos: int(r.position) };
+        subvariantId: optId(r.subvariant_id, where), machineId: optId(r.machine_id, where), note: r.note, sets: [], _pos: int(r.position),
+        incline: r.incline_unit ? { value: num(r.incline), unit: r.incline_unit } : null };
     w.entries.push(e); entries.set(e.id, e);
   });
   const sets = new Map();

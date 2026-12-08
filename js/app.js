@@ -1,5 +1,5 @@
 import * as db from './db.js';
-import { findNameMatches, normalizeWorkout, normalizeExercise, startOfWeek, dayKey, addDays, weeklyStreak, nameKey, nowIso, isMachineVariant, trendSeries, weeklyRate, dayNum, TREND_ALPHA } from './model.js';
+import { findNameMatches, normalizeWorkout, normalizeExercise, startOfWeek, dayKey, addDays, weeklyStreak, nameKey, nowIso, isMachineVariant, trendSeries, weeklyRate, dayNum, TREND_ALPHA, hasInclineWord, inclineValue } from './model.js';
 import { buildExportZip, readImportFile, planImport } from './backup.js';
 
 // ============================================================
@@ -8,12 +8,12 @@ import { buildExportZip, readImportFile, planImport } from './backup.js';
 // ============================================================
 const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map(), wi: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.9.2';
+const APP_VERSION = 'v0.10.0';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
 // Which optional fields are shown. Saved on the phone; turning one off only hides it.
-const DEFAULT_SETTINGS = { variant: true, setTypes: true, rom: true, rpe: true, notes: true, history: true, subvariants: false, machines: false, weighHome: true, lifetime: true };
+const DEFAULT_SETTINGS = { variant: true, setTypes: true, rom: true, rpe: true, notes: true, history: true, subvariants: false, machines: false, weighHome: true, lifetime: true, incline: false };
 // weighHome = body weight tracking across the whole app (the key name is kept from v0.7, when it only covered the home card).
 const SETTING_LABELS = [
   ['variant', 'Exercise variants', 'Barbell, Dumbbell, Cable… Off: the variant step is skipped when adding exercises.'],
@@ -37,7 +37,8 @@ const THEMES = [
 // Advanced options: off by default. Turning one off only hides it; logged data is kept and returns when switched back on.
 const ADVANCED_LABELS = [
   ['subvariants', 'Subvariants', 'Finer breakdowns inside a variant (e.g. Barbell → Close-Grip, Wide-Grip). Added in the Library, picked when logging.'],
-  ['machines', 'Machines', 'For variants named “Machine”: keep a list of the specific machines and pick which one you used.']
+  ['machines', 'Machines', 'For variants named “Machine”: keep a list of the specific machines and pick which one you used.'],
+  ['incline', 'Incline grade', 'For exercises with “Incline” in the name: log the bench angle in degrees or as a numbered setting, once per exercise.']
 ];
 let SETTINGS = { ...DEFAULT_SETTINGS };
 let META = { lastBackup: null, progressKey: null, chartMode: 'heaviest', theme: 'chalk', weekStart: 'mon', showStreak: true, calView: 'month', libTab: 'exercises',
@@ -97,6 +98,30 @@ function exLabel(entry) {
 // The unit for history, charts and PRs. Levels that are switched off collapse together.
 const entryKey = (e) => [e.exerciseId, SETTINGS.variant ? e.variantId || '' : '', SETTINGS.variant && SETTINGS.subvariants ? e.subvariantId || '' : '', SETTINGS.variant && SETTINGS.machines ? e.machineId || '' : ''].join('|');
 const normKey = (k) => { const p = String(k || '').split('|'); while (p.length < 4) p.push(''); return p.slice(0, 4).join('|'); };
+// Incline grade (v0.10): shown when the setting is on and a visible name level has the word "incline".
+const isInclineEntry = (e) => {
+  if (!SETTINGS.incline || !isLift(e)) return false;
+  const { ex, v, sv, mc } = entryParts(e);
+  return [ex, v, sv, mc].some((x) => x && hasInclineWord(x.name));
+};
+const inclineText = (inc) => (!inc || inc.value === null ? '' : inc.unit === 'setting' ? `Setting ${fmtNum(inc.value)}` : `${fmtNum(inc.value)}°`);
+const inclineShown = (e) => (isInclineEntry(e) ? inclineText(e.incline) : '');
+// The grade from the last time this exact lift was logged (falls back to the same history key).
+function lastIncline(e, excludeId) {
+  const same = (x) => x.exerciseId === e.exerciseId && (x.variantId || null) === (e.variantId || null)
+    && (x.subvariantId || null) === (e.subvariantId || null) && (x.machineId || null) === (e.machineId || null);
+  const key = entryKey(e);
+  let loose = null;
+  for (const w of sortedWorkouts()) {
+    if (w.id === excludeId) continue;
+    for (const x of liftEntries(w)) {
+      if (!x.incline || x.incline.value === null) continue;
+      if (same(x)) return { ...x.incline };
+      if (!loose && entryKey(x) === key) loose = { ...x.incline };
+    }
+  }
+  return loose;
+}
 const actName = (entry) => { const a = S.act.get(entry.activityId); return a ? a.name : '(deleted activity)'; };
 const entryName = (e) => (isLift(e) ? exLabel(e).name : actName(e));
 const isWarmup = (set) => set.types.includes('Warmup');
@@ -573,12 +598,23 @@ function entryCard(w, e) {
   return `<section class="card entry" data-entry="${esc(e.id)}">
     <div class="entry-head"><h2>${mods ? `<span class="variant">${esc(mods)}</span> ` : ''}${esc(base)}</h2>
       <button data-act="entry-menu" aria-label="Exercise options">⋯</button></div>
+    ${isInclineEntry(e) ? inclineRow(e) : ''}
     ${SETTINGS.history ? historyPanel(w, e) : ''}
     ${SETTINGS.rom || SETTINGS.rpe ? `<div class="legend">${SETTINGS.rom ? '<button data-act="scale" data-kind="rom">ROM ⓘ</button>' : ''}${SETTINGS.rpe ? '<button data-act="scale" data-kind="rpe">RPE ⓘ</button>' : ''}</div>` : ''}
     ${sets || '<div class="faint small" style="padding:6px 0">No sets yet.</div>'}
     <button class="block add-set" data-act="add-set">+ Add set</button>
     ${SETTINGS.notes ? `<textarea class="note" data-field="note" rows="1" placeholder="Notes">${esc(e.note)}</textarea>` : ''}
   </section>`;
+}
+
+function inclineRow(e) {
+  const unit = e.incline ? e.incline.unit : 'deg';
+  const val = e.incline && e.incline.value !== null ? fmtNum(e.incline.value) : '';
+  return `<div class="incline-row"><span class="incline-lbl">Incline</span>
+      <input class="num" data-field="incline" inputmode="decimal" value="${esc(val)}" placeholder="${unit === 'setting' ? '#' : '°'}" aria-label="Incline ${unit === 'setting' ? 'setting number' : 'degrees'}" autocomplete="off">
+      <div class="seg seg-inline" role="group" aria-label="Incline unit">
+        <button data-act="incline-unit" data-unit="deg" class="${unit === 'deg' ? 'on' : ''}">Degrees</button>
+        <button data-act="incline-unit" data-unit="setting" class="${unit === 'setting' ? 'on' : ''}">Setting #</button></div></div>`;
 }
 
 function cardioCard(w, e) {
@@ -678,7 +714,8 @@ function historyFor(key, excludeId, beforeIso, limit = 3) {
     const sets = entries.flatMap((e) => e.sets).filter((s) => !isWarmup(s) && !isBlank(s));
     const notes = SETTINGS.notes ? entries.map((e) => e.note).filter(Boolean) : [];
     if (!sets.length && !notes.length) continue;
-    out.push({ id: w.id, date: w.date, sets, notes });
+    const inc = entries.map(inclineShown).find(Boolean) || '';
+    out.push({ id: w.id, date: w.date, sets, notes, inc });
     if (out.length >= limit) break;
   }
   return out;
@@ -687,7 +724,7 @@ function historyPanel(w, e) {
   const h = historyFor(entryKey(e), w.id, w.date);
   if (!h.length) return `<div class="history faint">No previous sessions yet.</div>`;
   const back = '#/workout/' + w.id;
-  return `<div class="history">${h.map((x) => `<button class="h-row" data-nav="${esc(withBack('#/workout/' + x.id, back))}"><span class="h-date">${esc(shortDate(x.date))}</span> ${esc(x.sets.map(formatSet).join(', ') || '—')}
+  return `<div class="history">${h.map((x) => `<button class="h-row" data-nav="${esc(withBack('#/workout/' + x.id, back))}"><span class="h-date">${esc(shortDate(x.date))}</span>${x.inc ? ` <span class="h-inc">${esc(x.inc)}</span>` : ''} ${esc(x.sets.map(formatSet).join(', ') || '—')}
     ${x.notes.map((n) => `<span class="h-note">“${esc(n)}”</span>`).join('')}</button>`).join('')}</div>`;
 }
 
@@ -734,6 +771,12 @@ function onWorkoutInput(el) {
     c.w.date = d.toISOString();
   }
   else if (f === 'note' && c.entry) { c.entry.note = v; }
+  else if (f === 'incline' && c.entry && isLift(c.entry)) {
+    const unit = c.entry.incline ? c.entry.incline.unit : 'deg';
+    const val = inclineValue(v, unit);
+    el.classList.toggle('missing', v.trim() !== '' && val === null); // out of range or not a number: not saved
+    c.entry.incline = { value: val, unit };
+  }
   else if (c.entry && !isLift(c.entry)) {
     if (f === 'minutes') c.entry.minutes = parsePos(v) === null ? null : Math.round(parsePos(v));
     else if (f === 'miles') c.entry.miles = parsePos(v);
@@ -787,6 +830,13 @@ async function onWorkoutAction(act, el) {
     case 'rm-mini': c.set.myo.minis.splice(c.mini, 1); await saveWorkout(w); return rerenderEntry(c.entry.id);
     case 'set-menu': return openSetMenu(c.entry, c.set);
     case 'entry-menu': return openEntryMenu(c.entry);
+    case 'incline-unit': {
+      const unit = el.dataset.unit === 'setting' ? 'setting' : 'deg';
+      const input = el.closest('.incline-row').querySelector('[data-field="incline"]');
+      c.entry.incline = { value: inclineValue(input.value, unit), unit };
+      await saveWorkout(w);
+      return rerenderEntry(c.entry.id);
+    }
     case 'finish': return finishWorkout(w);
     case 'delete-workout':
       if (await confirmSheet('Delete this whole workout? This cannot be undone.')) {
@@ -1119,6 +1169,7 @@ async function changeEntry(entryId, ex, variantId, subvariantId, machineId) {
   if (sameVar && !SETTINGS.subvariants) subvariantId = entry.subvariantId;
   if (sameVar && !SETTINGS.machines) machineId = entry.machineId;
   Object.assign(entry, { exerciseId: ex.id, variantId: variantId || null, subvariantId: subvariantId || null, machineId: machineId || null });
+  if (isInclineEntry(entry) && (!entry.incline || entry.incline.value === null)) entry.incline = lastIncline(entry, w.id) || entry.incline || null;
   ex.lastUsed = nowIso();
   await Promise.all([saveWorkout(w), saveExercise(ex)]);
   renderWorkout(w.id);
@@ -1131,7 +1182,8 @@ function openChangePicker(entry) {
 
 async function addEntry(ex, variantId, subvariantId = null, machineId = null) {
   const w = curWorkout();
-  const entry = { id: db.uid(), kind: 'lift', exerciseId: ex.id, variantId: variantId || null, subvariantId: subvariantId || null, machineId: machineId || null, note: '', sets: [newSet()] };
+  const entry = { id: db.uid(), kind: 'lift', exerciseId: ex.id, variantId: variantId || null, subvariantId: subvariantId || null, machineId: machineId || null, note: '', sets: [newSet()], incline: null };
+  if (isInclineEntry(entry)) entry.incline = lastIncline(entry, w.id); // pre-filled from last time
   w.entries.push(entry);
   ex.lastUsed = nowIso();
   await Promise.all([saveWorkout(w), saveExercise(ex)]);
@@ -1830,7 +1882,7 @@ function renderSummary(id) {
           ${showType ? '<td class="c-type">Drop</td>' : ''}${showRpe ? '<td></td>' : ''}${showRom ? '<td></td>' : ''}</tr>`).join('') : '';
       return main + drops;
     }).join('');
-    return `<section class="sum-ex"><div class="sum-name">${esc(entryName(e))}</div>
+    return `<section class="sum-ex"><div class="sum-name">${esc(entryName(e))}${inclineShown(e) ? ` <span class="sum-inc">${esc(inclineShown(e))}</span>` : ''}</div>
       <table class="sum-table"><thead><tr><th class="c-set">Set</th><th class="c-num">lb</th><th class="c-num">Reps</th>${showType ? '<th class="c-type">Type</th>' : ''}${showRpe ? '<th class="c-num">RPE</th>' : ''}${showRom ? '<th class="c-num">ROM</th>' : ''}</tr></thead>
       <tbody>${rows}</tbody></table>
       ${SETTINGS.notes && e.note ? `<div class="sum-note">${esc(e.note)}</div>` : ''}</section>`;

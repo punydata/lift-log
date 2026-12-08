@@ -399,3 +399,10 @@ html[data-theme="afterhours"] { --m1: #3d1250; --m2: #f2a8e0; --m3: #a03a9a; --m
 .sum-table .sub-x { color: var(--muted); font-size: 12px; }
 .pr-pill { display: inline-block; padding: 0 5px; border-radius: 6px; border: 1px solid var(--ok); color: var(--ok); font-size: 11px; font-weight: 700; letter-spacing: .03em; }
 .sum-note { margin-top: 6px; font-size: 13px; color: var(--muted); font-style: italic; white-space: pre-wrap; }
+
+/* v0.10: incline grade (Settings → Advanced → Incline grade) */
+.incline-row { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; }
+.incline-row .incline-lbl { font-size: 14px; color: var(--muted); }
+.incline-row input.num { width: 64px; flex: 0 0 auto; text-align: center; }
+.incline-row .seg-inline { margin-left: auto; }
+.history .h-inc, .sum-inc { display: inline-block; padding: 0 6px; border-radius: 6px; background: var(--card2); color: var(--muted); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
