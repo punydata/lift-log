@@ -3,8 +3,11 @@
 // An item can be { text, unlock: 'plaque' }: shown only once that hidden unlock is earned
 // (hidden unlocks are never mentioned before then).
 export const RELEASE_NOTES = [
+  { v: 'v0.11.1', date: '2026-12-08', title: 'Tidier release notes', items: [
+    'Release notes now open on their own screen from a button in Settings, instead of a long list at the bottom.'
+  ] },
   { v: 'v0.11.0', date: '2026-12-08', title: 'Release notes', items: [
-    'New Release notes section at the bottom of Settings, with everything added so far.',
+    'Release notes in Settings, with everything added so far.',
     'When an update arrives you can see what\'s new or dismiss it. Either way the app refreshes itself to the new version.'
   ] },
   { v: 'v0.10.0', date: '2026-12-08', title: 'Incline grade', items: [

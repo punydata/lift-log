@@ -9,7 +9,7 @@ import { RELEASE_NOTES } from './notes.js';
 // ============================================================
 const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map(), wi: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.11.0';
+const APP_VERSION = 'v0.11.1';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
@@ -343,11 +343,8 @@ function route() {
   if (view === 'activity' && S.act.has(id)) return renderActivityEdit(id);
   if (view === 'progress') return renderProgress();
   if (view === 'summary' && S.wo.has(id)) return renderSummary(id);
-  if (view === 'settings') {
-    renderSettings();
-    if (new URLSearchParams(query || '').has('notes')) { const el = document.getElementById('release-notes'); if (el) el.scrollIntoView({ block: 'start' }); }
-    return;
-  }
+  if (view === 'settings') return renderSettings();
+  if (view === 'notes') return renderNotes();
   return renderHome();
 }
 const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
@@ -2311,8 +2308,9 @@ function renderSettings(msg) {
       <p class="faint small" style="margin:8px 0 0">Reads a Lift Log backup (.zip) or an older CSV export. Nothing on the phone is deleted; you'll see what changes before anything is saved.</p>
       <div id="export-msg" class="small muted" style="margin-top:8px">${msg ? esc(msg) : ''}</div>
     </div>
-    <div class="section-label" id="release-notes">Release notes</div>
-    <div class="card notes-card">${notesHtml(RELEASE_NOTES)}</div>
+    <div class="section-label">About</div>
+    <button class="list-item" id="release-notes" data-nav="#/notes"><div class="grow"><div class="title">Release notes</div>
+      <div class="sub">What's new in each version · latest ${esc(RELEASE_NOTES[0].v)}</div></div><span class="chev">›</span></button>
     <p class="faint small" style="text-align:center;margin-top:24px">Lift Log ${esc(APP_VERSION)}${ENV === 'dev' ? ' · DEV copy (separate data from the real app)' : ''}</p>
   </main>`;
 }
@@ -2477,6 +2475,11 @@ function notesHtml(list) {
 // Versions after `from`, up to the one running now.
 const notesSince = (from) => RELEASE_NOTES.filter((n) => cmpVer(n.v, from) > 0 && cmpVer(n.v, APP_VERSION) <= 0);
 
+// Settings → Release notes: the full list on its own screen (v0.11.1). Back always returns to Settings.
+function renderNotes() {
+  window.scrollTo(0, 0);
+  app.innerHTML = topbar('Release notes', '#/settings', 'Settings') + `<main><div class="card notes-card">${notesHtml(RELEASE_NOTES)}</div></main>`;
+}
 function showWhatsNew(from) {
   const list = notesSince(from);
   openSheet(`<h3>What's new</h3><div class="notes-card in-sheet">${notesHtml(list.length ? list : RELEASE_NOTES.slice(0, 1))}</div>
@@ -2485,7 +2488,7 @@ function showWhatsNew(from) {
     const b = e.target.closest('[data-wn]');
     if (!b) return;
     closeSheet();
-    if (b.dataset.wn === 'all') go('#/settings?notes=1');
+    if (b.dataset.wn === 'all') go('#/notes');
   });
 }
 function updateBanner(onPick) {

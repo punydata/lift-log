@@ -43,7 +43,7 @@ async def main():
         async def nav(h): await L(f"location.hash = '{h}'"); await pg.wait_for_timeout(250)
         async def tabs(): return await L("[...document.querySelectorAll('[data-act=prog-tab]')].map(b => b.textContent)")
         await pg.goto(APP); await pg.wait_for_timeout(900)
-        check('app is v0.11.0', await L('window.__liftlog.APP_VERSION') == 'v0.11.0')
+        check('app is v0.11.1', await L('window.__liftlog.APP_VERSION') == 'v0.11.1')
         check('defaults: body weight tracking on, lifetime totals on', await L("window.__liftlog.SETTINGS.weighHome && window.__liftlog.SETTINGS.lifetime"))
         for s_, r in [('exercises', EX), ('activities', ACT), ('workouts', WOS), ('weighins', WI)]: await put(s_, r)
         await nav('#/'); await pg.reload(); await pg.wait_for_timeout(900)
