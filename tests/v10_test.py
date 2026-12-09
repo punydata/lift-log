@@ -43,7 +43,7 @@ async def main():
         rows = lambda: L("document.querySelectorAll('.entry .incline-row').length")
 
         await pg.goto(APP); await pg.wait_for_timeout(900)
-        check('app is v0.11.1', await L('window.__liftlog.APP_VERSION') == 'v0.11.1')
+        check('app is v0.12.0', await L('window.__liftlog.APP_VERSION') == 'v0.12.0')
         check('Incline grade is off by default', await L('window.__liftlog.SETTINGS.incline') is False)
         await put('exercises', EX); await put('workouts', [W1])
         await nav('#/'); await pg.reload(); await pg.wait_for_timeout(900)

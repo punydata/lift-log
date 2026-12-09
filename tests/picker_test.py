@@ -36,7 +36,7 @@ def expected(settings, exid, vid):
     if not vis: return []
     out = ['variant']
     v = next((x for x in vis if x['id'] == vid), None)
-    if v and s_on and [s for s in v['subvariants'] if not s['hidden']]: out.append('subvariant')
+    if v and s_on: out.append('subvariant')  # v0.12: shown even with none yet, to add one on the spot
     if v and m_on and 'machine' in v['name'].lower().split(): out.append('machine')
     return out
 
@@ -49,7 +49,7 @@ async def main():
         await L("""(async (lib) => { const o = indexedDB.open('liftlog'); await new Promise(r => o.onsuccess = r); const d = o.result;
           const t = d.transaction(['exercises'], 'readwrite'); lib.forEach(e => t.objectStore('exercises').put(e)); await new Promise(r => t.oncomplete = r); d.close(); })""" .replace('(async (lib)', '(async (lib)') + f"({json.dumps(LIB)})")
         await pg.reload(); await pg.wait_for_timeout(1000)
-        check('app is v0.11.1', await L('window.__liftlog.APP_VERSION') == 'v0.11.1')
+        check('app is v0.12.0', await L('window.__liftlog.APP_VERSION') == 'v0.12.0')
         await L("location.hash = '#/'"); await pg.wait_for_timeout(200)
         await pg.locator('[data-act="start-workout"]').click(); await pg.locator('.sheet button', has_text='Weights').first.click(); await pg.wait_for_timeout(300)
         step = lambda: L("(() => { const s = document.querySelector('.sheet[data-picker]'); return s ? (s.dataset.step || 'search') : null; })()")
@@ -103,12 +103,24 @@ async def main():
         check('Machine → None → Hammer Strength', await last_title() == 'Machine Hammer Strength Bench Press', await last_title())
         # Back skips levels that were never shown
         await open_and_pick('ex-b'); await lpick('v-db')
-        check('Dumbbell (nothing below) adds straight away', await step() is None and await last_title() == 'Dumbbell Bench Press')
+        check('v0.12: Dumbbell (no subvariants yet) → subvariant level, to add one on the spot', await step() == 'subvariant')
+        await lpick('')
+        check('None there adds Dumbbell Bench Press', await step() is None and await last_title() == 'Dumbbell Bench Press')
         await open_and_pick('ex-p'); await lpick('v-am')
-        check('Assisted Machine (no subvariants) → straight to machine level', await step() == 'machine')
+        check('Assisted Machine (no subvariants yet) → subvariant level first', await step() == 'subvariant')
+        await lpick('')
+        check('None → machine level', await step() == 'machine')
         await pg.locator('.sheet [data-back]').click(); await pg.wait_for_timeout(80)
-        check('Back from there → variant level (skips the subvariant level it never showed)', await step() == 'variant')
+        check('Back from there → subvariant level', await step() == 'subvariant')
+        await pg.locator('.sheet [data-back]').click(); await pg.wait_for_timeout(80)
+        check('Back again → variant level', await step() == 'variant')
         await pg.locator('.backdrop').click(position={'x': 5, 'y': 830}); await pg.wait_for_timeout(100)
+        # add a subvariant on the spot to a variant that had none
+        await open_and_pick('ex-b'); await lpick('v-db')
+        await pg.fill('#lvl-q', 'Neutral-Grip'); await pg.wait_for_timeout(60)
+        await pg.locator('.sheet [data-ladd]').click(); await pg.wait_for_timeout(200)
+        check('new subvariant added on the spot and logged', await step() is None and await last_title() == 'Neutral-Grip Dumbbell Bench Press', await last_title())
+        check('…and saved in the library under Dumbbell', 'Neutral-Grip' in await L("window.__liftlog.S.ex.get('ex-b').variants.find(v => v.id === 'v-db').subvariants.map(s => s.name)"))
 
         # ---------- 3. search and add at a level ----------
         await open_and_pick('ex-b')
@@ -118,6 +130,7 @@ async def main():
         await pg.fill('#lvl-q', 'Cable'); await pg.wait_for_timeout(60)
         check('no match → "+ Add" button', await pg.locator('.sheet [data-ladd]').count() == 1)
         await pg.press('#lvl-q', 'Enter'); await pg.wait_for_timeout(200)
+        check('v0.12: a just-added variant goes to the subvariant level', await step() == 'subvariant'); await lpick('')
         vs = await L("window.__liftlog.S.ex.get('ex-b').variants.map(v => v.name)")
         check('Enter adds the new variant and logs it', 'Cable' in vs and await last_title() == 'Cable Bench Press', (vs, await last_title()))
         await open_and_pick('ex-b'); await pg.fill('#lvl-q', 'barbell'); await pg.press('#lvl-q', 'Enter'); await pg.wait_for_timeout(100)
@@ -127,6 +140,7 @@ async def main():
         await open_and_pick('ex-b'); await pg.fill('#lvl-q', 'smith'); await pg.wait_for_timeout(60)
         check('typing a hidden variant offers to unhide it', await pg.locator('.sheet .hidden-pick').count() == 1)
         await pg.locator('.sheet .hidden-pick').click(); await pg.wait_for_timeout(200)
+        await lpick('')
         check('unhidden and logged', await last_title() == 'Smith Bench Press' and not await L("window.__liftlog.S.ex.get('ex-b').variants.find(v => v.id === 'v-old').hidden"))
         await open_and_pick('ex-b'); await pg.fill('#lvl-q', 'dumbells'); await pg.wait_for_timeout(60)
         await pg.locator('.sheet [data-ladd]').click(); await pg.wait_for_timeout(200)
@@ -136,13 +150,15 @@ async def main():
         check('Cancel returns to the same level with the text kept', await step() == 'variant' and await pg.input_value('#lvl-q') == 'dumbells' and 'Bench Press' in await pg.locator('.sheet h3').inner_text())
         await pg.fill('#lvl-q', 'dumbells'); await pg.locator('.sheet [data-ladd]').click(); await pg.wait_for_timeout(200)
         await pg.locator('.sheet button', has_text='Use “Dumbbell”').click(); await pg.wait_for_timeout(200)
+        await lpick('')
         check('"Use Dumbbell" logs the existing variant', await last_title() == 'Dumbbell Bench Press', await last_title())
 
         # ---------- 4. new exercise ----------
         await pg.locator('[data-act="add-exercise"]').click(); await pg.fill('#pick-q', 'Lat Pulldown'); await pg.locator('.sheet [data-create]').click(); await pg.wait_for_timeout(200)
         check('new exercise → variant level with a "No variant" choice', await step() == 'variant' and 'Added to your library' in await pg.locator('.sheet').inner_text())
         await pg.fill('#lvl-q', 'Cable Machine'); await pg.press('#lvl-q', 'Enter'); await pg.wait_for_timeout(200)
-        check('new machine variant → machine level', await step() == 'machine')
+        check('new machine variant → subvariant level, then machine level', await step() == 'subvariant')
+        await lpick(''); check('…machine level', await step() == 'machine')
         await pg.fill('#lvl-q', 'Precor'); await pg.press('#lvl-q', 'Enter'); await pg.wait_for_timeout(200)
         check('whole new path built while logging', await last_title() == 'Cable Machine Precor Lat Pulldown', await last_title())
 
@@ -154,13 +170,14 @@ async def main():
         await pg.locator('.sheet [data-a="change"]').click(); await pg.wait_for_timeout(100)
         check('opens at the variant level even for an exercise with no variants', await step() == 'variant' and await pg.locator('.sheet h3').inner_text() == 'Squat')
         await pg.fill('#lvl-q', 'High Bar'); await pg.press('#lvl-q', 'Enter'); await pg.wait_for_timeout(250)
+        await lpick(''); await pg.wait_for_timeout(200)
         w = await L("(() => { const w = [...window.__liftlog.S.wo.values()].find(w => !w.endedAt); return w.entries[w.entries.length - 1]; })()")
         n = await pg.locator('.entry').count()
         check('entry changed in place, sets kept', await last_title() == 'High Bar Squat' and w['sets'][0]['weight'] == 225 and w['sets'][0]['reps'] == 5, (await last_title(), w['sets'][0]))
         await pg.locator('.entry [data-act="entry-menu"]').last.click(); await pg.locator('.sheet [data-a="change"]').click(); await pg.wait_for_timeout(100)
         await pg.locator('.sheet [data-back]').click(); await pg.wait_for_timeout(80)
         check('Back → exercise search titled "Change exercise"', await step() == 'search' and await pg.locator('.sheet h3').inner_text() == 'Change exercise')
-        await pg.locator('.sheet [data-pick="ex-c"]').click(); await lpick('v-cab'); await pg.wait_for_timeout(250)
+        await pg.locator('.sheet [data-pick="ex-c"]').click(); await lpick('v-cab'); await lpick(''); await pg.wait_for_timeout(250)
         check('changed to a different exercise; no extra entry', await last_title() == 'Cable Curl' and await pg.locator('.entry').count() == n)
         # switched-off levels are kept when changing
         await open_and_pick('ex-b'); await lpick('v-m'); await lpick('s-inc'); await lpick('m-hs')

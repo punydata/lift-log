@@ -59,6 +59,9 @@ main { padding: 12px; }
 .wo-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-bottom: 12px; }
 .wo-name { grid-column: 1 / -1; }
 .wo-when { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); min-width: 0; }
+/* v0.12: Clear next to the start-time label (old workouts typed in later have no time) */
+.wo-when-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 1.25em; }
+.wo-clear { padding: 0 8px; min-height: 0; height: 20px; margin: -4px 0; font-size: 12px; line-height: 20px; border-radius: 10px; background: transparent; border: 1px solid var(--line, currentColor); color: var(--muted); }
 .entry-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .entry-head h2 { font-size: 18px; margin: 0; flex: 1; }
 .entry-head h2 .variant { color: var(--muted); font-weight: 400; }

@@ -9,7 +9,7 @@ import { RELEASE_NOTES } from './notes.js';
 // ============================================================
 const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map(), wi: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.11.1';
+const APP_VERSION = 'v0.12.0';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
@@ -73,6 +73,9 @@ const shortDate = (iso) => new Date(iso).toLocaleDateString([], { month: 'short'
 const longDate = (iso) => new Date(iso).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 const localTimeValue = (iso) => { const d = new Date(iso); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const timeOf = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+// v0.12: a workout can have no start time (e.g. typed in later from a paper log). Its date is kept at local noon.
+const startTimeOf = (w) => (w.noTime ? '' : timeOf(w.date));
+const noonOf = (y, m, d) => new Date(y, m, d, 12, 0, 0, 0).toISOString();
 const localDateValue = (iso) => dayKey(new Date(iso));
 const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
 const activeVariants = (ex) => (ex ? ex.variants.filter((v) => !v.hidden) : []);
@@ -505,7 +508,7 @@ function openDaySheet(key) {
   const date = new Date(y, m - 1, d);
   const title = date.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', ...(y !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
   const row = (w) => `<button class="list-item" data-nav="${esc(withBack('#/workout/' + w.id, '#/'))}"><i class="dot ${dotClass(w)}"></i><div class="grow"><div class="title">${esc(w.name || (w.type === 'cardio' ? 'Cardio' : 'Workout'))}${w.endedAt ? '' : ' <span class="pill">In progress</span>'}</div>
-    <div class="sub">${esc(timeOf(w.date))}${w.entries.length ? ' · ' + esc(w.entries.map(entryName).join(', ')) : ''}</div></div><span class="chev">›</span></button>`;
+    <div class="sub">${esc([startTimeOf(w), w.entries.map(entryName).join(', ')].filter(Boolean).join(' · '))}</div></div><span class="chev">›</span></button>`;
   openSheet(`<h3>${esc(title)}</h3>${list.length ? list.map(row).join('') : '<p class="muted">No workouts this day.</p>'}
     <div class="actions"><button data-a="log">+ Log a workout on this day</button></div>`,
   (e) => { if (e.target.closest('[data-a="log"]')) openStartSheet(date); });
@@ -529,9 +532,9 @@ function renderWorkouts() {
   const cur = inProgress();
   const past = sortedWorkouts().filter((w) => w.endedAt);
   const item = (w) => `<button class="list-item" data-nav="#/workout/${esc(w.id)}"><i class="dot ${dotClass(w)}"></i><div class="grow"><div class="title">${esc(w.name || (w.type === 'cardio' ? 'Cardio' : 'Workout'))}</div>
-      <div class="sub">${esc(longDate(w.date))} · ${esc(timeOf(w.date))}${w.entries.length ? ' · ' + esc(w.entries.map(entryName).join(', ')) : ''}</div></div><span class="chev">›</span></button>`;
+      <div class="sub">${esc([longDate(w.date), startTimeOf(w), w.entries.map(entryName).join(', ')].filter(Boolean).join(' · '))}</div></div><span class="chev">›</span></button>`;
   app.innerHTML = topbar('Workouts', '#/', 'Home') + `<main>
-    ${cur ? `<button class="banner" style="margin:0 0 12px;width:100%" data-nav="#/workout/${esc(cur.id)}">Continue workout<small>${esc(cur.name || 'Workout')} · started ${esc(longDate(cur.date))} at ${esc(timeOf(cur.date))}</small></button>`
+    ${cur ? `<button class="banner" style="margin:0 0 12px;width:100%" data-nav="#/workout/${esc(cur.id)}">Continue workout<small>${esc(cur.name || 'Workout')} · started ${esc(longDate(cur.date))}${cur.noTime ? '' : ' at ' + esc(timeOf(cur.date))}</small></button>`
           : `<button class="primary block" data-act="start-workout" style="padding:14px;margin-bottom:12px">Start workout</button>`}
     <div class="section-label">History</div>
     ${past.length ? past.map(item).join('') : '<div class="empty">No finished workouts yet.</div>'}
@@ -563,7 +566,7 @@ function renderWorkout(id, focusSel) {
     <div class="wo-head">
       <input class="wo-name" data-wfield="name" value="${esc(w.name)}" placeholder="${cardio ? 'Name (optional)' : 'Workout name (optional)'}" autocomplete="off">
       <label class="wo-when">Date<input data-wfield="date" type="date" value="${localDateValue(w.date)}"></label>
-      <label class="wo-when">Start time<input data-wfield="time" type="time" value="${localTimeValue(w.date)}"></label>
+      <label class="wo-when"><span class="wo-when-top">Start time${w.noTime ? '' : '<button type="button" class="wo-clear" data-act="clear-time" aria-label="Clear start time">Clear</button>'}</span><input data-wfield="time" type="time" value="${w.noTime ? '' : localTimeValue(w.date)}"></label>
     </div>
     ${w.entries.map((e, i) => (isLift(e) ? entryCard(w, e, i) : cardioCard(w, e))).join('')}
     ${cardio ? '<button class="block" data-act="add-cardio" style="padding:14px">+ Add cardio</button>'
@@ -763,14 +766,24 @@ function onWorkoutInput(el) {
     if (!v) return;
     const [y, m, d] = v.split('-').map(Number);
     const old = new Date(c.w.date);
-    c.w.date = new Date(y, m - 1, d, old.getHours(), old.getMinutes()).toISOString();
+    c.w.date = c.w.noTime ? noonOf(y, m - 1, d) : new Date(y, m - 1, d, old.getHours(), old.getMinutes()).toISOString();
   }
   else if (el.dataset.wfield === 'time') {
-    if (!v) return;
-    const [hh, mm] = v.split(':').map(Number);
     const d = new Date(c.w.date);
-    d.setHours(hh, mm, 0, 0);
-    c.w.date = d.toISOString();
+    if (!v) { // the time box was emptied (iPhone's own Clear): no start time
+      if (c.w.noTime) return;
+      c.w.noTime = true; c.w.date = noonOf(d.getFullYear(), d.getMonth(), d.getDate());
+      const b = el.closest('.wo-when').querySelector('.wo-clear'); if (b) b.remove();
+    } else {
+      const [hh, mm] = v.split(':').map(Number);
+      d.setHours(hh, mm, 0, 0);
+      c.w.date = d.toISOString();
+      if (c.w.noTime) {
+        c.w.noTime = false;
+        const top = el.closest('.wo-when').querySelector('.wo-when-top');
+        if (top && !top.querySelector('.wo-clear')) top.insertAdjacentHTML('beforeend', '<button type="button" class="wo-clear" data-act="clear-time" aria-label="Clear start time">Clear</button>');
+      }
+    }
   }
   else if (f === 'note' && c.entry) { c.entry.note = v; }
   else if (f === 'incline' && c.entry && isLift(c.entry)) {
@@ -840,6 +853,12 @@ async function onWorkoutAction(act, el) {
       return rerenderEntry(c.entry.id);
     }
     case 'finish': return finishWorkout(w);
+    case 'clear-time': { // no start time (logging an old workout): no duration either
+      const d = new Date(w.date);
+      w.noTime = true; w.date = noonOf(d.getFullYear(), d.getMonth(), d.getDate());
+      await saveWorkout(w);
+      return renderWorkout(w.id);
+    }
     case 'delete-workout':
       if (await confirmSheet('Delete this whole workout? This cannot be undone.')) {
         S.wo.delete(w.id); await db.remove('workouts', w.id); go('#/workouts');
@@ -950,7 +969,7 @@ async function finishWorkout(w) {
 // level before it (not all the way to the search). When a level appears:
 //  • Variant: Variants option on, and the exercise has at least one visible variant
 //    (always for a just-created exercise or when changing an entry, so a variant can be added on the spot).
-//  • Subvariant: Subvariants option on, a variant was picked, and it has at least one visible subvariant.
+//  • Subvariant: Subvariants option on and a variant was picked (even with none yet, so one can be added on the spot; v0.12).
 //  • Machine: Machines option on and the picked variant is a machine variant (even with none yet, to add the first).
 // Where the sheet is lives in its data attributes (see PSTATE): exercise, variant and subvariant picked so far,
 // trail (levels shown, for Back), q (search text), isnew (exercise just created), replace (entry being changed).
@@ -1065,7 +1084,7 @@ const activeKids = (v, key) => (v && v[key] ? v[key].filter((c) => !c.hidden) : 
 function afterVariant(sheet, ex, vId) {
   Object.assign(sheet.dataset, { var: vId || '', sub: '' });
   const v = vId ? ex.variants.find((x) => x.id === vId) : null;
-  if (v && SETTINGS.subvariants && activeKids(v, 'subvariants').length) return showLevel(sheet, 'subvariant');
+  if (v && SETTINGS.subvariants) return showLevel(sheet, 'subvariant');
   return afterSubvariant(sheet, ex, vId, null);
 }
 function afterSubvariant(sheet, ex, vId, subId) {
@@ -1784,7 +1803,7 @@ function repPRs(key) {
 // ============================================================
 const MAX_SESSION_MIN = 300; // longer than 5 hours from start to Finish = probably logged later; left out of time totals
 function workoutMinutes(w) {
-  if (!w.endedAt) return null;
+  if (!w.endedAt || w.noTime) return null; // no start time: no duration
   const m = (new Date(w.endedAt) - new Date(w.date)) / 60000;
   return m >= 1 && m <= MAX_SESSION_MIN ? Math.round(m) : null;
 }
@@ -1844,7 +1863,7 @@ function workoutPRs(w) {
 // ============================================================
 const TYPE_SHORT = { 'Warmup': 'Warmup', 'Drop Set': 'Drop', 'Superset': 'Superset', 'Myo-rep Match': 'Myo', 'Force Reps': 'Forced' };
 function sessionMinutes(w) { // the real start-to-Finish time for this workout's summary
-  if (!w.endedAt) return null;
+  if (!w.endedAt || w.noTime) return null; // no start time: no duration
   const m = Math.round((new Date(w.endedAt) - new Date(w.date)) / 60000);
   return m >= 1 ? m : null;
 }
@@ -1898,7 +1917,7 @@ function renderSummary(id) {
     <section class="card sum-card">
       <div class="sum-head"><h2>${esc(title)}</h2>
         <div class="sum-sub">${esc(longDate(w.date))}</div>
-        <div class="sum-time"><span>${esc(timeOf(w.date))}${w.endedAt ? ' – ' + esc(timeOf(w.endedAt)) : ''}</span><b>${mins !== null ? esc(fmtDuration(mins)) : ''}</b></div>
+        ${w.noTime ? '' : `<div class="sum-time"><span>${esc(timeOf(w.date))}${w.endedAt ? ' – ' + esc(timeOf(w.endedAt)) : ''}</span><b>${mins !== null ? esc(fmtDuration(mins)) : ''}</b></div>`}
         ${facts ? `<div class="sum-sub">${facts}</div>` : ''}</div>
       ${lifts.map(liftTable).join('')}${cardioTable}
       ${!lifts.length && !cardio.length ? '<div class="empty">Nothing was logged in this workout.</div>' : ''}

@@ -58,7 +58,7 @@ const COLS = {
   subvariants: ['subvariant_id', 'variant_id', 'exercise_id', 'name', 'hidden', 'created_at', 'updated_at'],
   machines: ['machine_id', 'variant_id', 'exercise_id', 'name', 'hidden', 'created_at', 'updated_at'],
   activities: ['activity_id', 'name', 'hidden', 'created_at', 'updated_at'],
-  workouts: ['workout_id', 'type', 'name', 'start_time', 'start_local', 'ended_at', 'created_at', 'updated_at'],
+  workouts: ['workout_id', 'type', 'name', 'start_time', 'start_local', 'ended_at', 'created_at', 'updated_at', 'no_time'],
   entries: ['entry_id', 'workout_id', 'position', 'kind', 'exercise_id', 'variant_id', 'subvariant_id', 'machine_id', 'activity_id', 'minutes', 'miles', 'calories', 'note', 'incline', 'incline_unit'],
   sets: ['set_id', 'entry_id', 'workout_id', 'position', 'weight', 'reps', 'set_types', 'rom', 'rpe', 'myo_target'],
   segments: ['segment_id', 'set_id', 'entry_id', 'workout_id', 'segment_kind', 'segment_number', 'weight', 'reps'],
@@ -85,7 +85,7 @@ export function buildExportFiles(state, when = new Date()) {
   for (const a of state.activities) T.activities.push({ activity_id: a.id, name: a.name, hidden: a.hidden, created_at: a.createdAt, updated_at: a.updatedAt });
   const workouts = [...state.workouts].sort((a, b) => a.date.localeCompare(b.date));
   for (const w of workouts) {
-    T.workouts.push({ workout_id: w.id, type: w.type, name: w.name, start_time: w.date, start_local: localStamp(w.date), ended_at: w.endedAt, created_at: w.createdAt, updated_at: w.updatedAt });
+    T.workouts.push({ workout_id: w.id, type: w.type, name: w.name, start_time: w.date, start_local: w.noTime ? localStamp(w.date).slice(0, 10) : localStamp(w.date), ended_at: w.endedAt, created_at: w.createdAt, updated_at: w.updatedAt, no_time: !!w.noTime });
     w.entries.forEach((e, ei) => {
       if (e.kind === 'cardio') {
         T.entries.push({ entry_id: e.id, workout_id: w.id, position: ei + 1, kind: 'cardio', activity_id: e.activityId, minutes: e.minutes, miles: e.miles, calories: e.calories, note: e.note });
@@ -97,7 +97,7 @@ export function buildExportFiles(state, when = new Date()) {
       const v = ex && e.variantId ? ex.variants.find((x) => x.id === e.variantId) : null;
       const sv = v && e.subvariantId ? (v.subvariants || []).find((x) => x.id === e.subvariantId) : null;
       const mc = v && e.machineId ? (v.machines || []).find((x) => x.id === e.machineId) : null;
-      const fbase = { workout_id: w.id, workout_date: localStamp(w.date), workout_name: w.name, exercise: ex ? ex.name : '', variant: v ? v.name : '',
+      const fbase = { workout_id: w.id, workout_date: w.noTime ? localStamp(w.date).slice(0, 10) : localStamp(w.date), workout_name: w.name, exercise: ex ? ex.name : '', variant: v ? v.name : '',
         exercise_note: e.note, exercise_id: e.exerciseId, variant_id: e.variantId, entry_id: e.id,
         subvariant: sv ? sv.name : '', machine: mc ? mc.name : '', subvariant_id: e.subvariantId, machine_id: e.machineId,
         incline: e.incline ? e.incline.value : null, incline_unit: e.incline ? e.incline.unit : '' };
@@ -187,7 +187,7 @@ export function fromZipFiles(files) {
   table('workouts').forEach((r, i) => {
     const id = need(r.workout_id, `workouts.csv row ${i + 2}`);
     if (!r.start_time || isNaN(new Date(r.start_time))) throw new Error(`workouts.csv row ${i + 2} has no valid start time.`);
-    wo.set(id, { id, type: r.type, name: r.name, date: r.start_time, endedAt: iso(r.ended_at), createdAt: iso(r.created_at), updatedAt: iso(r.updated_at), entries: [] });
+    wo.set(id, { id, type: r.type, name: r.name, date: r.start_time, endedAt: iso(r.ended_at), createdAt: iso(r.created_at), updatedAt: iso(r.updated_at), noTime: bool(r.no_time), entries: [] });
   });
   const entries = new Map();
   table('entries').forEach((r, i) => {
@@ -252,7 +252,7 @@ export function fromLegacyCsv(text, local) {
   const touched = new Set();
   const localWorkoutIds = new Set(local.workouts.map((w) => w.id));
   const workouts = new Map();
-  const toIso = (s) => { const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(s || ''); if (!m) return null; return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)).toISOString(); };
+  const toIso = (s) => { const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(s || ''); if (!m) return null; return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] ?? 12), +(m[5] || 0)).toISOString(); }; // no time given: local noon, marked as no start time
   let skipped = 0;
   const entryKey = new Map();
   rows.forEach((r, i) => {
@@ -262,7 +262,7 @@ export function fromLegacyCsv(text, local) {
     const date = toIso(r.workout_date);
     if (!date) throw new Error(`CSV row ${i + 2} has no valid workout_date.`);
     let w = workouts.get(wid);
-    if (!w) { w = { id: wid, type: 'weights', name: r.workout_name || '', date, endedAt: date, createdAt: date, updatedAt: date, entries: [] }; workouts.set(wid, w); }
+    if (!w) { w = { id: wid, type: 'weights', name: r.workout_name || '', date, endedAt: date, createdAt: date, updatedAt: date, noTime: !/[ T]\d{2}:\d{2}/.test(r.workout_date), entries: [] }; workouts.set(wid, w); }
     const exName = (r.exercise || '').trim();
     if (!exName) return;
     let x = exByKey.get(nameKey(exName));

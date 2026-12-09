@@ -3,6 +3,11 @@
 // An item can be { text, unlock: 'plaque' }: shown only once that hidden unlock is earned
 // (hidden unlocks are never mentioned before then).
 export const RELEASE_NOTES = [
+  { v: 'v0.12.0', date: '2026-12-09', title: 'Subvariants on the spot, workouts without a time', items: [
+    'With Subvariants on, picking a variant in a workout now always shows the subvariant step, so you can add a new subvariant right there (or tap None).',
+    'The start time can be cleared: tap Clear next to Start time. Handy for typing in old workouts when you don\'t know the time.',
+    'A workout with no start time shows no duration and isn\'t counted in Lifetime time training.'
+  ] },
   { v: 'v0.11.1', date: '2026-12-08', title: 'Tidier release notes', items: [
     'Release notes now open on their own screen from a button in Settings, instead of a long list at the bottom.'
   ] },
