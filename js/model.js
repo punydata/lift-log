@@ -99,6 +99,7 @@ export function normalizeWorkout(w) {
     name: String(w.name ?? ''),
     date: w.date || created,
     endedAt: w.endedAt || null,
+    noTime: w.noTime === true, // v0.12: no start time (date kept at local noon)
     createdAt: created,
     updatedAt: w.updatedAt || created,
     entries: (w.entries || []).map(normalizeEntry)

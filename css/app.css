@@ -59,6 +59,9 @@ main { padding: 12px; }
 .wo-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-bottom: 12px; }
 .wo-name { grid-column: 1 / -1; }
 .wo-when { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); min-width: 0; }
+/* v0.12: Clear next to the start-time label (old workouts typed in later have no time) */
+.wo-when-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 1.25em; }
+.wo-clear { padding: 0 8px; min-height: 0; height: 20px; margin: -4px 0; font-size: 12px; line-height: 20px; border-radius: 10px; background: transparent; border: 1px solid var(--line, currentColor); color: var(--muted); }
 .entry-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .entry-head h2 { font-size: 18px; margin: 0; flex: 1; }
 .entry-head h2 .variant { color: var(--muted); font-weight: 400; }
@@ -410,10 +413,10 @@ html[data-theme="afterhours"] { --m1: #3d1250; --m2: #f2a8e0; --m3: #a03a9a; --m
 /* v0.11: update banner with two buttons; release notes */
 .update-banner { display: flex; flex-direction: column; gap: 10px; padding: 12px; text-align: left; }
 .update-banner .ub-text { font-weight: 600; }
-.update-banner .ub-actions { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.update-banner .ub-actions { display: grid; grid-template-columns: 1fr; gap: 8px; } /* v0.12.1: Dismiss on top (most common), stacked */
 .update-banner .ub-actions button { padding: 10px 12px; font-size: 15px; border-radius: 10px; border: 0; }
-.update-banner [data-ub="notes"] { background: var(--card); color: var(--text); font-weight: 600; }
-.update-banner [data-ub="dismiss"] { background: transparent; color: var(--accent-ink); border: 1px solid currentColor; }
+.update-banner [data-ub="dismiss"] { background: var(--card); color: var(--text); font-weight: 600; }
+.update-banner [data-ub="notes"] { background: transparent; color: var(--accent-ink); border: 1px solid currentColor; }
 #release-notes { margin-top: 0; }
 .notes-card .rn + .rn { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
 .notes-card .rn-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
