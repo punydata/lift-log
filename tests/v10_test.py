@@ -39,11 +39,13 @@ async def main():
             await pg.locator('[data-act="add-exercise"]').click(); await pg.wait_for_timeout(100)
             await pg.locator(f'.sheet [data-pick="{exid}"]').click(); await pg.wait_for_timeout(100)
             if vid is not None: await pg.locator(f'.sheet [data-lpick="{vid}"]').first.click(); await pg.wait_for_timeout(150)
+            while await pg.locator('.sheet[data-picker] [data-lpick=""]').count():  # v0.12.1: levels with no choice made → none
+                await pg.locator('.sheet[data-picker] [data-lpick=""]').first.click(); await pg.wait_for_timeout(150)
         cur = lambda: L("(() => { const L = window.__liftlog; return [...L.S.wo.values()].find(w => !w.endedAt); })()")
         rows = lambda: L("document.querySelectorAll('.entry .incline-row').length")
 
         await pg.goto(APP); await pg.wait_for_timeout(900)
-        check('app is v0.12.0', await L('window.__liftlog.APP_VERSION') == 'v0.12.0')
+        check('app is v0.12.1', await L('window.__liftlog.APP_VERSION') == 'v0.12.1')
         check('Incline grade is off by default', await L('window.__liftlog.SETTINGS.incline') is False)
         await put('exercises', EX); await put('workouts', [W1])
         await nav('#/'); await pg.reload(); await pg.wait_for_timeout(900)

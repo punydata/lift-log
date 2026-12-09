@@ -3,6 +3,10 @@
 // An item can be { text, unlock: 'plaque' }: shown only once that hidden unlock is earned
 // (hidden unlocks are never mentioned before then).
 export const RELEASE_NOTES = [
+  { v: 'v0.12.1', date: '2026-12-09', title: 'Variants on the spot, quicker update message', items: [
+    'With Variants on, adding an exercise always shows the variant step, even for an exercise with no variants yet, so you can add one right in the workout (or tap No variant).',
+    'The update message now puts Dismiss first and highlighted; the release notes button sits below it.'
+  ] },
   { v: 'v0.12.0', date: '2026-12-09', title: 'Subvariants on the spot, workouts without a time', items: [
     'With Subvariants on, picking a variant in a workout now always shows the subvariant step, so you can add a new subvariant right there (or tap None).',
     'The start time can be cleared: tap Clear next to Start time. Handy for typing in old workouts when you don\'t know the time.',

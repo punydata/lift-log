@@ -33,7 +33,7 @@ def expected(settings, exid, vid):
     e = LIBD[exid]
     if not v_on: return []
     vis = [v for v in e['variants'] if not v['hidden']]
-    if not vis: return []
+    # v0.12.1: the variant level shows even with no variants (to add one on the spot)
     out = ['variant']
     v = next((x for x in vis if x['id'] == vid), None)
     if v and s_on: out.append('subvariant')  # v0.12: shown even with none yet, to add one on the spot
@@ -49,7 +49,7 @@ async def main():
         await L("""(async (lib) => { const o = indexedDB.open('liftlog'); await new Promise(r => o.onsuccess = r); const d = o.result;
           const t = d.transaction(['exercises'], 'readwrite'); lib.forEach(e => t.objectStore('exercises').put(e)); await new Promise(r => t.oncomplete = r); d.close(); })""" .replace('(async (lib)', '(async (lib)') + f"({json.dumps(LIB)})")
         await pg.reload(); await pg.wait_for_timeout(1000)
-        check('app is v0.12.0', await L('window.__liftlog.APP_VERSION') == 'v0.12.0')
+        check('app is v0.12.1', await L('window.__liftlog.APP_VERSION') == 'v0.12.1')
         await L("location.hash = '#/'"); await pg.wait_for_timeout(200)
         await pg.locator('[data-act="start-workout"]').click(); await pg.locator('.sheet button', has_text='Weights').first.click(); await pg.wait_for_timeout(300)
         step = lambda: L("(() => { const s = document.querySelector('.sheet[data-picker]'); return s ? (s.dataset.step || 'search') : null; })()")
@@ -164,6 +164,7 @@ async def main():
 
         # ---------- 5. change an entry after adding it ----------
         await open_and_pick('ex-sq')
+        check('v0.12.1: Squat (no variants) → variant level', await step() == 'variant'); await lpick('')
         await pg.locator('.entry [data-field="weight"]').last.fill('225'); await pg.locator('.entry [data-field="reps"]').last.fill('5'); await pg.wait_for_timeout(300)
         await pg.locator('.entry [data-act="entry-menu"]').last.click(); await pg.wait_for_timeout(80)
         check('entry menu has "Change exercise or variant"', await pg.locator('.sheet [data-a="change"]').count() == 1)

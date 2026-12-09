@@ -9,7 +9,7 @@ import { RELEASE_NOTES } from './notes.js';
 // ============================================================
 const S = { ex: new Map(), wo: new Map(), act: new Map(), merges: new Map(), wi: new Map() };
 const app = document.getElementById('app');
-const APP_VERSION = 'v0.12.0';
+const APP_VERSION = 'v0.12.1';
 const ENV = (self.LIFTLOG_ENV && self.LIFTLOG_ENV.ENV) || 'live';
 const SET_TYPES = ['Warmup', 'Drop Set', 'Superset', 'Myo-rep Match', 'Force Reps'];
 
@@ -967,8 +967,8 @@ async function finishWorkout(w) {
 // Exercises go: search → variant → subvariant → machine. Every level after the search looks the same:
 // a box that filters the options and can add a new one, the options, a "none" choice, and ‹ Back to the
 // level before it (not all the way to the search). When a level appears:
-//  • Variant: Variants option on, and the exercise has at least one visible variant
-//    (always for a just-created exercise or when changing an entry, so a variant can be added on the spot).
+//  • Variant: Variants option on (v0.12.1: always, even with no variants yet, so one can be added on the spot).
+//    Each level follows its Settings switch; the user taps through the hierarchy they turned on.
 //  • Subvariant: Subvariants option on and a variant was picked (even with none yet, so one can be added on the spot; v0.12).
 //  • Machine: Machines option on and the picked variant is a machine variant (even with none yet, to add the first).
 // Where the sheet is lives in its data attributes (see PSTATE): exercise, variant and subvariant picked so far,
@@ -1168,8 +1168,7 @@ function pickItem(kind, item, { isNew = false, sheet = null } = {}) {
   sheet = sheet || currentPicker('exercise');
   Object.assign(sheet.dataset, { ex: item.id, var: '', sub: '', trail: '', isnew: isNew ? '1' : '' });
   if (!SETTINGS.variant) return finishPick(item, null, null, null);
-  if (activeVariants(item).length || isNew || sheet.dataset.replace) return showLevel(sheet, 'variant');
-  return afterVariant(sheet, item, null);
+  return showLevel(sheet, 'variant');
 }
 // The end of the path: add a new entry, or (when changing one) update it in place, keeping its sets and note.
 function finishPick(ex, variantId, subvariantId, machineId) {
@@ -2502,7 +2501,7 @@ function renderNotes() {
 function showWhatsNew(from) {
   const list = notesSince(from);
   openSheet(`<h3>What's new</h3><div class="notes-card in-sheet">${notesHtml(list.length ? list : RELEASE_NOTES.slice(0, 1))}</div>
-    <div class="stack"><button class="primary block" data-wn="all">See all release notes</button><button class="block" data-wn="dismiss">Dismiss</button></div>`,
+    <div class="stack"><button class="primary block" data-wn="dismiss">Dismiss</button><button class="block" data-wn="all">See all release notes</button></div>`,
   (e) => {
     const b = e.target.closest('[data-wn]');
     if (!b) return;
@@ -2517,7 +2516,7 @@ function updateBanner(onPick) {
   el.className = 'update-banner';
   el.setAttribute('role', 'status');
   el.innerHTML = `<span class="ub-text">Lift Log was updated</span>
-    <span class="ub-actions"><button data-ub="notes">See the release notes</button><button data-ub="dismiss">Dismiss</button></span>`;
+    <span class="ub-actions"><button data-ub="dismiss">Dismiss</button><button data-ub="notes">See the release notes</button></span>`;
   el.addEventListener('click', (e) => { const b = e.target.closest('[data-ub]'); if (b) onPick(b.dataset.ub, el); });
   document.body.appendChild(el);
 }
